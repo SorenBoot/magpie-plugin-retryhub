@@ -50,20 +50,33 @@ function routesFor(config) {
   const routes = new Map()
   const groups = new Map()
   const reserved = new Set(config.providers.flatMap(provider => provider.models))
-  for (const provider of config.providers) {
-    for (const model of provider.models) {
-      const group = JSON.stringify([provider.pool || null, provider.pool ? null : provider.id, provider.protocol, model])
-      if (!groups.has(group)) {
-        let alias = model
-        if (routes.has(model)) {
-          alias = `${model}--${provider.id}`
-          while (reserved.has(alias) || routes.has(alias)) alias += "-"
-        }
-        const route = { alias, model, protocol: provider.protocol, name: provider.pool || provider.name, providers: [] }
-        routes.set(alias, route)
-        groups.set(group, route)
+  function add(provider, model, protocol) {
+    const group = JSON.stringify([provider.pool || null, provider.pool ? null : provider.id, protocol, model])
+    if (!groups.has(group)) {
+      let alias = model
+      if (routes.has(model)) {
+        alias = `${model}--${provider.id}`
+        while (reserved.has(alias) || routes.has(alias)) alias += "-"
       }
-      if (provider.enabled && provider.keys.some(key => key.enabled)) groups.get(group).providers.push(provider)
+      const route = { alias, model, protocol, name: provider.pool || provider.name, providers: [] }
+      routes.set(alias, route)
+      groups.set(group, route)
+    }
+    const route = groups.get(group)
+    if (provider.enabled && provider.keys.some(key => key.enabled) && !route.providers.includes(provider)) route.providers.push(provider)
+    return route
+  }
+  for (const provider of config.providers.filter(item => item.source !== "magpie")) {
+    for (const model of provider.models) {
+      add(provider, model, provider.protocol)
+      if (!provider.pool) continue
+      for (const managed of config.providers.filter(item => item.source === "magpie" && item.pool === provider.pool && item.models.includes(model))) add(managed, model, provider.protocol)
+    }
+  }
+  for (const provider of config.providers.filter(item => item.source === "magpie")) {
+    for (const model of provider.models) {
+      if (provider.pool && config.providers.some(item => item.source !== "magpie" && item.pool === provider.pool && item.protocol !== "auto" && item.models.includes(model))) continue
+      add(provider, model, provider.protocol)
     }
   }
   for (const [alias, route] of routes) {
@@ -76,11 +89,12 @@ function routesFor(config) {
 function modelEntry(route) {
   const provider = route.providers[0]
   const targets = provider.source === "magpie" ? provider.keys.filter(key => key.enabled).map(key => key.info) : []
-  const reasoning = targets.length ? targets.every(info => info.reasoning) : /^(?:gpt-5|o[134](?:-|$)|claude-(?:sonnet|opus|haiku)-4|deepseek-reasoner)/i.test(route.model)
+  const actualModel = provider.source === "magpie" ? route.model : provider.modelMap?.[route.model] ?? route.model
+  const reasoning = targets.length ? targets.every(info => info.reasoning) : /^(?:gpt-5|o[134](?:-|$)|claude-(?:sonnet|opus|haiku)-4|deepseek-reasoner)/i.test(actualModel)
   const manualEfforts = reasoning && route.protocol !== "messages" ? ["low", "medium", "high", "xhigh"] : []
   const efforts = targets.length ? targets[0].efforts.filter(level => targets.every(info => info.efforts.includes(level))) : manualEfforts
   return {
-    id: route.alias, name: `${route.model} · ${route.name}`,
+    id: route.alias, name: `${route.alias} · ${route.name}`,
     api: { id: route.alias, url: baseURL, npm: protocols[route.protocol === "auto" ? "responses" : route.protocol].npm },
     ...(route.protocol === "auto" && { also: [protocols.chat.npm, protocols.messages.npm, protocols.gemini.npm] }),
     capabilities: { reasoning, toolcall: true, temperature: !reasoning, input: { text: true, ...(targets.length && { image: targets.every(info => info.image) }) }, output: { text: true } },
@@ -198,14 +212,15 @@ export const RetryHubPlugin = async (input, options = {}) => {
     if (!key) throw new Error("测试目标不存在，请刷新配置。")
     if (!provider.enabled || !key.enabled) return { ok: false, attempts: 0, error: "目标未启用，未发送测试。" }
     const protocol = provider.source === "magpie" ? "responses" : provider.protocol
-    const model = provider.models[0]
+    const alias = provider.models[0]
+    const model = provider.source === "magpie" ? alias : provider.modelMap?.[alias] ?? alias
     const payloads = {
       responses: { model, input: "Reply OK.", max_output_tokens: 32 },
       chat: { model, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 32 },
       messages: { model, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 32 },
       gemini: { contents: [{ role: "user", parts: [{ text: "Reply OK." }] }], generationConfig: { maxOutputTokens: 32 } },
     }
-    const result = await pool.run({ ...current, maxWait: 15 }, { alias: model, model, protocol, providers: [provider] }, payloads[protocol], new AbortController(),
+    const result = await pool.run({ ...current, maxWait: 15 }, { alias, model, protocol, providers: [provider] }, payloads[protocol], new AbortController(),
       (target, selected, signal) => send(target, selected, payloads[protocol], protocol, model, new Headers(), signal),
       { test: true, keyId: key.id, client: "管理页单次测试", protocol, path: protocol === "gemini" ? "/models/{model}:generateContent" : protocols[protocol].path })
     const value = await result.json()
@@ -244,7 +259,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const userAgent = headers.get("user-agent") ?? ""
     const client = callerName || callerAgent || (userAgent && !/^magpie(?:[\/\s]|$)/i.test(userAgent) ? userAgent : "未知客户端")
     const pending = pool.run(current, route, payload, controller,
-      (provider, key, requestSignal) => send(provider, key, payload, protocol, route.model, headers, requestSignal),
+      (provider, key, requestSignal) => send(provider, key, payload, protocol, provider.source === "magpie" ? route.model : provider.modelMap?.[route.model] ?? route.model, headers, requestSignal),
       { client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname + url.search })
     return payload.stream ? withHeartbeat(pending, controller, protocol) : pending
   }

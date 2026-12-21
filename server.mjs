@@ -21,7 +21,7 @@ async function configure(data, current, catalog) {
     throw new Error("默认重试间隔至少为 1 秒，请填写整数。")
   }
   const used = new Set()
-  const aliases = new Set(data.providers.filter(provider => provider.source !== "magpie").flatMap(provider => provider.models.map(model => model.trim())))
+  const aliases = new Set(data.providers.filter(provider => provider.source === "magpie").flatMap(provider => provider.models.map(model => model.trim())))
   const existing = new Map(current.providers.filter(provider => provider.source === "magpie").flatMap(provider => provider.keys.map(key => [key.id, key])))
   const needsLookup = data.providers.some(provider => provider.source === "magpie" && provider.keys.some(key => {
     const old = existing.get(key.id)
@@ -63,7 +63,7 @@ async function configure(data, current, catalog) {
         if (!info) throw new Error("Magpie 中的账号或模型不可用，请重新选择。")
         return { ...target, label: account.label, info }
       })
-      return { ...common, source: "magpie", models: [alias], keys }
+      return { ...common, source: "magpie", models: [alias], pool: provider.pool?.trim() || provider.name.trim(), keys }
     }
     if (!URL.canParse(provider.baseUrl)) throw new Error("请填写完整的接口地址。")
     const url = new URL(provider.baseUrl)
@@ -71,8 +71,9 @@ async function configure(data, current, catalog) {
       throw new Error("接口地址只支持 HTTP(S)，不能带账号、密码、查询参数或片段。")
     }
     const baseUrl = url.href.replace(/\/+$/, "")
+    const modelMap = Object.fromEntries(Object.entries(provider.modelMap ?? {}).map(([alias, model]) => [alias.trim(), model.trim()]))
     const models = [...new Set(provider.models.map(model => model.trim()))]
-    if (!models.length || models.some(model => !model || /\s/.test(model))) throw new Error("请填写模型 ID，名称不能含空白字符。")
+    if (!models.length || models.length !== provider.models.length || models.some(model => !/^[\w.-]+$/.test(model) || !modelMap[model] || /\s/.test(modelMap[model]))) throw new Error("请填写有效且不重复的模型映射，格式为调用名称对应一个上游模型 ID。")
     const saved = current.providers.find(item => item.id === id)
     if (!provider.keys.length) throw new Error("每个提供商至少需要一个 Key。")
     const secrets = new Set()
@@ -87,7 +88,7 @@ async function configure(data, current, catalog) {
       if (!key.label.trim() || typeof key.enabled !== "boolean") throw new Error("请填写 Key 名称和启用状态。")
       return { id: keyId, label: key.label.trim(), enabled: key.enabled, group: key.group.trim(), secret }
     })
-    return { ...common, baseUrl, models, pool: provider.pool.trim(), keys }
+    return { ...common, baseUrl, models, modelMap, pool: provider.pool.trim(), keys }
   })
   return { revision: randomUUID(), enabled, providers, rules: validateRules(data.rules), retryInterval: data.retryInterval, maxWait: nonnegative(data.maxWait), maxRetries: nonnegative(data.maxRetries) }
 }

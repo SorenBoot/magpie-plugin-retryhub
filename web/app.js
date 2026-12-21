@@ -261,9 +261,10 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       rotation: byId('rotation').value,
       concurrency: byId('concurrency').valueAsNumber,
       enabled: byId('enabled').checked,
-      ...(managed ? { source: 'magpie', models: [byId('alias').value.trim()] } : {
+      ...(managed ? { source: 'magpie', models: [byId('alias').value.trim()], pool: byId('name').value.trim() } : {
         baseUrl: byId('base-url').value.trim(),
-        models: byId('models').value.split(/[,，\n]/).map(model => model.trim()).filter(Boolean),
+        modelMap: Object.fromEntries(byId('model-map').value.split(/\r?\n/).map(line => line.split('=').map(value => value.trim())).filter(pair => pair.length === 2 && pair[0] && pair[1])),
+        models: byId('model-map').value.split(/\r?\n/).map(line => line.split('=')[0].trim()).filter(Boolean),
         pool: byId('pool').value.trim(), priority: byId('priority').valueAsNumber,
       }),
     }
@@ -272,15 +273,19 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   byId('enabled').checked = current.enabled
   byId('base-url').value = current.baseUrl || ''
   byId('models').value = current.models.join(', ')
+  byId('model-map').value = current.models.map(alias => `${alias} = ${current.modelMap?.[alias] ?? alias}`).join('\n')
+  byId('pool-options').replaceChildren(...Array.from(new Set(config.providers.map(item => item.pool || (item.source === 'magpie' ? item.name : '')).filter(Boolean)), pool => new Option(pool, pool)))
   byId('group-interval').placeholder = `跟随全局（${config.retryInterval} 秒）`
   byId('group-interval').value = current.retryInterval || ''
   for (const field of ['name', 'protocol', 'rotation', 'concurrency', 'pool', 'priority']) byId(field).value = current[field] ?? ''
   if (managed) {
     byId('manual').hidden = true
     byId('targets').hidden = false
+    byId('discovery').hidden = true
     byId('pool-note').hidden = true
     byId('protocol-note').hidden = false
     for (const field of ['protocol', 'base-url', 'models', 'pool', 'priority']) byId(field).parentElement.hidden = true
+    byId('models-label').hidden = true
     byId('name').placeholder = '轮询组名称'
     const alias = byId('alias')
     alias.parentElement.hidden = false
@@ -289,6 +294,7 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     alias.oninput()
     return showTargets(current.keys ?? [])
   }
+  byId('discovery').hidden = false
   if (provider) {
     const existing = provider.keys.map(addKey)
     byId('url-note').hidden = false
@@ -338,9 +344,9 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   }
   byId('add-model').onclick = () => {
     const model = byId('model-picker').value
-    const models = byId('models').value.split(/[,，\n]/).map(value => value.trim()).filter(Boolean)
-    if (!models.includes(model)) models.push(model)
-    byId('models').value = models.join(', ')
+    const mappings = byId('model-map').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    if (!mappings.some(line => line.split('=')[0].trim() === model)) mappings.push(`${model} = ${model}`)
+    byId('model-map').value = mappings.join('\n')
   }
 }
 
@@ -352,7 +358,9 @@ function providerPanel(provider) {
   const detail = [protocol, mode, provider.retryInterval ? `重试间隔 ${provider.retryInterval} 秒` : `跟随全局 ${config.retryInterval} 秒`, `并发 ${provider.concurrency}`]
   if (provider.pool) detail.push(`池：${provider.pool} · 优先级 ${provider.priority}`)
   const info = describe(provider.enabled ? provider.name : `${provider.name}（未启用）`, detail.join(' · '))
-  info.append(element('div', 'models', provider.source === 'magpie' ? `retryhub/${provider.models[0]}` : provider.models.join('、')))
+  info.append(element('div', 'models', provider.source === 'magpie'
+    ? `retryhub/${provider.models[0]}`
+    : provider.models.map(alias => `${alias} → ${provider.modelMap?.[alias] ?? alias}`).join('、')))
   const actions = element('div', 'actions')
   actions.append(button('规则', () => showPage('rules', provider.id)), button('编辑', () => editProvider(provider)))
   header.append(info, actions)

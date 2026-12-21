@@ -34,11 +34,11 @@ magpie plugin add .
 
 轮询组支持客户端通过 Responses、Chat Completions、Messages 和 Gemini 调用，按插件实际收到的协议交回本机 Magpie，由 Magpie 转换到目标提供商支持的协议。Magpie 也可能在请求进入插件前先转换协议，因此记录中的「插件入口」不一定是客户端原始协议。插件不自行实现跨协议内容转换。
 
-### 手动添加提供商
+### 手动添加提供商和模型映射
 
-1. 点「手动添加提供商」，填写名称、接口地址和一个 API Key，点「获取模型并检测协议」。插件会请求接口的 `/models` 列表并提供模型选择；Gemini `v1beta` 地址使用 Gemini 模型列表和 `x-goog-api-key`。OpenAI 兼容模型列表不能判定服务端究竟实现 Responses 还是 Chat Completions，需按服务商文档选择协议。模型列表 API 不可用时仍可手动输入模型 ID。地址填到 API 根路径，例如 `https://api.example.com/v1`，插件会自动追加 `/responses`、`/chat/completions` 或 `/messages`。Gemini 通常填写 `https://generativelanguage.googleapis.com/v1beta`，插件追加 `/models/模型ID:generateContent`，流式改用 `:streamGenerateContent?alt=sse`。
-2. 点「批量添加」，每行填写一个 Key，设置「额度组」，点「加入列表」并保存。首次保存即启用插件提供商，无需逐把登录。
-3. 在 Magpie 刷新模型列表，选择 `retryhub/模型ID`，例如 `retryhub/gpt-5.4`。不在同一池的重名模型会分别列出，后者带 `--提供商ID` 后缀，发往上游的仍是原模型 ID。
+1. 点「手动添加提供商」，填名称、接口地址和一个 API Key，再点「获取模型并检测协议」。选择模型后自动加入映射框。映射左边是客户端请求名，右边是上游真实模型，例如 `d1 = deepseek-flash`；以后请求 `d1`，插件向上游发送 `deepseek-flash`。
+2. 点「批量添加」或「添加 Key」录入 Key。多个提供商要互为备用时，在「轮询组」填同一个组名，并保持协议和调用名称相同；可以选已有 Magpie 轮询组名称，也可以给多个手动提供商填相同名称。插件按各自映射发送实际模型。额度独立的 Key 留空额度组，共享配额的 Key 填相同额度组。
+3. 在 Magpie 刷新模型列表，选择 `retryhub/d1`。轮询组名称会自动作为可选组名；手动提供商不需要另外新建轮询组。
 
 ## 设置重试间隔
 

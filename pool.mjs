@@ -115,7 +115,8 @@ export function createPool(availableTargets) {
 
   async function run(config, route, payload, controller, send, context = {}) {
     if (!enabled || config.enabled === false) return errorResponse("无限轮询重试助手已停用，请在管理页启用后重新发送。", 400)
-    const managed = route.providers[0].source === "magpie"
+    const managedProviders = route.providers.filter(provider => provider.source === "magpie")
+    const managed = managedProviders.length > 0
     const origin = payload.previous_response_id && responses.get(payload.previous_response_id)
     if (payload.previous_response_id && !origin && (managed || route.providers.flatMap(provider => provider.keys).filter(key => key.enabled).length > 1)) {
       return errorResponse("未找到上一条响应对应的账号或 Key，请发送完整上下文重新开始。", 400)
@@ -158,16 +159,18 @@ export function createPool(availableTargets) {
     try {
       for (;;) {
         signal.throwIfAborted()
-        const available = managed ? await availableTargets(route.providers[0], signal).catch(() => null) : undefined
+        const available = managed ? new Set(route.providers.filter(provider => provider.source !== "magpie").flatMap(provider => provider.keys.map(key => key.id))) : undefined
+        for (const provider of managedProviders) {
+          const accounts = await availableTargets(provider, signal).catch(() => null)
+          if (accounts === null) {
+            record("读取账号失败")
+            finish()
+            return errorResponse("无法读取本机 Magpie 账号，请检查网关状态。")
+          }
+          for (const key of provider.keys) state(key.id).unavailable = !accounts.has(key.id)
+          for (const keyId of accounts) available.add(keyId)
+        }
         signal.throwIfAborted()
-        if (available === null) {
-          record("读取账号失败")
-          finish()
-          return errorResponse("无法读取本机 Magpie 账号，请检查网关状态。")
-        }
-        if (managed) {
-          for (const key of route.providers[0].keys) state(key.id).unavailable = !available.has(key.id)
-        }
         const choice = select(route.providers, pinned, available, cursor)
         if (!choice.key) {
           if (context.test) {
@@ -195,7 +198,7 @@ export function createPool(availableTargets) {
           task.trace.push(`${provider.name} / ${key.label}`)
           if (task.trace.length > 20) task.trace.shift()
         }
-        Object.assign(task, { provider: provider.name, key: key.label, keyId: key.id, targetModel: managed ? key.model : route.model, attempts: task.attempts + 1, state: "请求中", until: 0, waitReason: "", status: 0, code: "", type: "", error: "", rule: "" })
+        Object.assign(task, { provider: provider.name, key: key.label, keyId: key.id, targetModel: managed ? key.model : provider.modelMap?.[route.model] ?? route.model, attempts: task.attempts + 1, state: "请求中", until: 0, waitReason: "", status: 0, code: "", type: "", error: "", rule: "" })
         if (switched) record("已切换目标")
         const inspected = await send(provider, key, signal).then(response => inspectResponse(response, signal, id => {
           responses.set(id, key.id)
