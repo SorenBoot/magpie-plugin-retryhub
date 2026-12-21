@@ -149,6 +149,25 @@ export function serve(port, read, save, pool, catalog, probe) {
       if (request.method === "GET" && path === "/api/accounts") return json(200, await catalog())
       if (request.method === "GET" && path === "/api/status") return json(200, pool.status(config))
       const data = JSON.parse(Buffer.concat(parts).toString("utf8"))
+      if (request.method === "POST" && path === "/api/discover") {
+        if (typeof data.baseUrl !== "string" || typeof data.secret !== "string") return json(400, { error: "请填写接口地址和 API Key。" })
+        const url = new URL(data.baseUrl)
+        if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) return json(400, { error: "接口地址只支持 HTTP(S)，不能带账号、密码、查询参数或片段。" })
+        const baseUrl = url.href.replace(/\/+$/, "")
+        const gemini = /\/v1beta$/.test(baseUrl)
+        const endpoint = `${baseUrl}/models`
+        const response = await fetch(endpoint, {
+          headers: gemini ? { "x-goog-api-key": data.secret } : { authorization: `Bearer ${data.secret}` },
+          signal: AbortSignal.timeout(12000), redirect: "error",
+        })
+        if (!response.ok) return json(200, { ok: false, error: `获取模型失败（HTTP ${response.status}）。请核对地址、Key 和服务商模型列表接口。` })
+        const body = await response.json()
+        const models = gemini
+          ? (body.models ?? []).map(model => model.name?.replace(/^models\//, "")).filter(Boolean)
+          : (body.data ?? body.models ?? []).map(model => model.id ?? model.name).filter(Boolean)
+        if (!models.length) return json(200, { ok: false, error: "接口可访问，但没有返回可选模型。" })
+        return json(200, { ok: true, protocol: gemini ? "gemini" : "openai-compatible", models: [...new Set(models)] })
+      }
       if (request.method === "POST" && path === "/api/enabled") {
         if (saving) return json(409, { error: "正在保存配置，请稍后重试。" })
         if (typeof data.enabled !== "boolean") return json(400, { error: "请选择助手启用状态。" })

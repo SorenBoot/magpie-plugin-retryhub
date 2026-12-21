@@ -36,7 +36,7 @@ magpie plugin add .
 
 ### 手动添加提供商
 
-1. 点「手动添加提供商」，填写名称、上游实际支持的协议、接口地址和实际模型 ID。地址填到 API 根路径，例如 `https://api.example.com/v1`，插件会自动追加 `/responses`、`/chat/completions` 或 `/messages`。Gemini 通常填写 `https://generativelanguage.googleapis.com/v1beta`，插件追加 `/models/模型ID:generateContent`，流式改用 `:streamGenerateContent?alt=sse`，使用 `x-goog-api-key` 认证。多个模型用逗号或换行分隔。
+1. 点「手动添加提供商」，填写名称、接口地址和一个 API Key，点「获取模型并检测协议」。插件会请求接口的 `/models` 列表并提供模型选择；Gemini `v1beta` 地址使用 Gemini 模型列表和 `x-goog-api-key`。OpenAI 兼容模型列表不能判定服务端究竟实现 Responses 还是 Chat Completions，需按服务商文档选择协议。模型列表 API 不可用时仍可手动输入模型 ID。地址填到 API 根路径，例如 `https://api.example.com/v1`，插件会自动追加 `/responses`、`/chat/completions` 或 `/messages`。Gemini 通常填写 `https://generativelanguage.googleapis.com/v1beta`，插件追加 `/models/模型ID:generateContent`，流式改用 `:streamGenerateContent?alt=sse`。
 2. 点「批量添加」，每行填写一个 Key，设置「额度组」，点「加入列表」并保存。首次保存即启用插件提供商，无需逐把登录。
 3. 在 Magpie 刷新模型列表，选择 `retryhub/模型ID`，例如 `retryhub/gpt-5.4`。不在同一池的重名模型会分别列出，后者带 `--提供商ID` 后缀，发往上游的仍是原模型 ID。
 

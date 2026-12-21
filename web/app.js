@@ -311,6 +311,37 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     if (!byId('batch-area').hidden) byId('batch-input').focus()
   }
   byId('batch-apply').onclick = importKeys
+  byId('discover').onclick = async () => {
+    const result = byId('discover-result')
+    message('discover-result', '')
+    const secret = byId('key-list').querySelector('.secret')?.value.trim()
+    if (!byId('base-url').value.trim() || !secret) return message('discover-result', '请先填写接口地址和一个 API Key。')
+    byId('discover').disabled = true
+    result.textContent = '正在读取模型列表…'
+    result.hidden = false
+    try {
+      const found = await request('discover', 'POST', { baseUrl: byId('base-url').value.trim(), secret })
+      if (!found.ok) return message('discover-result', found.error)
+      const choices = byId('model-picker')
+      choices.replaceChildren(...found.models.map(model => new Option(model, model)))
+      byId('model-picker-label').hidden = !found.models.length
+      byId('add-model').hidden = !found.models.length
+      if (found.protocol === 'gemini') byId('protocol').value = 'gemini'
+      result.textContent = found.protocol === 'gemini'
+        ? `检测到 Gemini 协议，找到 ${found.models.length} 个模型。`
+        : `检测到 OpenAI 兼容模型列表（Responses / Chat Completions），找到 ${found.models.length} 个模型；具体推理协议请按服务商支持情况选择。`
+    } catch (error) {
+      message('discover-result', error.message)
+    } finally {
+      byId('discover').disabled = false
+    }
+  }
+  byId('add-model').onclick = () => {
+    const model = byId('model-picker').value
+    const models = byId('models').value.split(/[,，\n]/).map(value => value.trim()).filter(Boolean)
+    if (!models.includes(model)) models.push(model)
+    byId('models').value = models.join(', ')
+  }
 }
 
 function providerPanel(provider) {
