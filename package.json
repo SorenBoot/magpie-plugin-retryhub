@@ -1,0 +1,28 @@
+{
+  "name": "magpie-plugin-retryhub",
+  "version": "0.2.0",
+  "description": "无限轮询重试助手：聚合 Magpie 账号和 Key，按错误码轮换、等待和重试。",
+  "type": "module",
+  "main": "./index.mjs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SorenBoot/magpie-plugin-retryhub.git"
+  },
+  "files": ["index.mjs", "pool.mjs", "retry.mjs", "stream.mjs", "server.mjs", "web", "README.md"],
+  "keywords": ["magpie", "magpie-plugin", "retryhub", "automatic-retry", "api-key-rotation", "rate-limiting", "round-robin", "failover"],
+  "magpie": {
+    "name": "无限轮询重试助手",
+    "summary": {
+      "zh": "选择已有账号和 Key 组成轮询组，按错误码切换或定时重试。",
+      "en": "Group Magpie accounts and API keys with configurable retry intervals and shared cooldowns."
+    },
+    "maxConcurrency": 16,
+    "options": { "port": 3478 },
+    "page": {
+      "title": "无限轮询重试助手",
+      "file": "web/index.html",
+      "icon": "web/icon.svg",
+      "service": { "port": 3478, "option": "port" }
+    }
+  }
+}

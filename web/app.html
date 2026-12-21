@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="retryhub-token" content="__RETRYHUB_TOKEN__">
+  <title>无限轮询重试助手</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <nav aria-label="重试助手">
+      <button data-page="providers" aria-pressed="true">提供商</button>
+      <button data-page="rules" aria-pressed="false">重试规则</button>
+      <button data-page="active" aria-pressed="false">运行中<span id="count"></span></button>
+      <button data-page="history" aria-pressed="false">请求记录</button>
+    </nav>
+    <div class="power-bar">
+      <span id="power-state" role="status">正在读取状态…</span>
+      <button id="power-toggle" disabled>停用助手</button>
+    </div>
+    <p class="note" id="power-note" hidden>已停止现有请求，不接收新请求。重新启用后需在客户端重新发送。</p>
+    <div id="error" role="alert" hidden></div>
+    <div id="offline" role="status" hidden></div>
+    <p id="loading" role="status">正在读取配置…</p>
+    <section id="providers" hidden>
+      <header class="bar">
+        <h1>轮询组与提供商</h1>
+        <div class="actions">
+          <button id="add-provider">手动添加提供商</button>
+          <button class="primary" id="add-group">新建轮询组</button>
+        </div>
+      </header>
+      <div id="provider-list"></div>
+    </section>
+    <section id="rules" hidden>
+      <header class="bar">
+        <h1>重试设置</h1>
+        <button id="edit-limits">修改间隔与上限</button>
+      </header>
+      <div class="panel" id="limits"></div>
+      <header class="bar">
+        <select id="scope" aria-label="规则范围"></select>
+        <div class="actions">
+          <button id="inherit" hidden></button>
+          <button class="primary" id="add-rule">添加规则</button>
+        </div>
+      </header>
+      <p class="note" id="rule-note"></p>
+      <div class="panel" id="rule-list"></div>
+    </section>
+    <section id="active" hidden>
+      <header class="bar"><h1>运行中的请求</h1><span class="muted">自动刷新</span></header>
+      <div class="panel" id="active-list"></div>
+    </section>
+    <section id="history" hidden>
+      <header class="bar"><h1>请求记录</h1><span class="muted">最近的记录在前</span></header>
+      <div class="panel" id="history-list"></div>
+    </section>
+  </main>
+
+  <dialog id="editor" aria-labelledby="heading">
+    <h1 id="heading"></h1>
+    <div id="fields"></div>
+    <p id="change-note" class="waiting" hidden>修改配置会停止相关请求，已开始接收响应的请求不受影响。</p>
+    <div id="save-error" role="alert" hidden></div>
+    <footer>
+      <button class="danger" id="remove" hidden>删除</button>
+      <button id="cancel">取消</button>
+      <button class="primary" id="save">保存</button>
+    </footer>
+  </dialog>
+
+  <template id="provider-form">
+    <div class="grid">
+      <label>名称<input id="name" required autocomplete="off" placeholder="提供商名称"></label>
+      <label>协议<select id="protocol">
+        <option value="responses">OpenAI Responses</option>
+        <option value="chat">OpenAI Chat Completions</option>
+        <option value="messages">Anthropic Messages</option>
+        <option value="gemini">Google Gemini</option>
+      </select></label>
+      <p id="protocol-note" class="note wide" hidden>协议由 Magpie 自动处理，无需选择。</p>
+      <label class="wide">接口地址<input type="url" id="base-url" required spellcheck="false" placeholder="https://api.example.com/v1"><span id="url-note" class="muted" hidden>修改接口地址后，需要重新填写全部 Key。</span></label>
+      <label class="wide">模型名称<textarea id="models" required rows="2" spellcheck="false" placeholder="多个模型用逗号或换行分隔"></textarea></label>
+      <label class="wide" hidden>模型别名<input id="alias" required spellcheck="false" placeholder="gpt-main"><span class="muted" id="alias-note"></span></label>
+      <label>调度方式<select id="rotation">
+        <option value="round-robin">每次请求轮换</option>
+        <option value="failover">失败时才切换</option>
+      </select></label>
+      <label>组内重试间隔（秒）<input type="number" id="group-interval" min="0" step="1" placeholder="跟随全局"></label>
+    </div>
+    <details id="advanced">
+      <summary>高级设置</summary>
+      <div class="grid">
+        <label>最大并发数<input type="number" id="concurrency" required min="1"></label>
+        <label>提供商池<input id="pool" placeholder="留空仅使用本提供商"></label>
+        <label>优先级（数字小的优先）<input type="number" id="priority" required></label>
+      </div>
+      <p class="note" id="pool-note">只有同池、同协议且支持当前模型的提供商才能相互切换。</p>
+    </details>
+    <label class="check"><input id="enabled" type="checkbox">启用</label>
+    <section id="targets" hidden>
+      <header class="bar"><h2>轮询顺序</h2></header>
+      <p class="note">额度组留空表示独立冷却；确实共用配额的目标填写相同组名。</p>
+      <div id="target-list"></div>
+      <header class="bar">
+        <h2>从 Magpie 选择</h2>
+        <input type="search" id="find-account" placeholder="搜索提供商、账号或模型" aria-label="搜索提供商、账号或模型">
+      </header>
+      <div id="account-list" role="status"></div>
+    </section>
+    <section id="manual">
+    <header class="bar">
+      <h2>API Key</h2>
+      <div class="actions">
+        <button id="batch">批量添加</button>
+        <button id="add-key">添加 Key</button>
+      </div>
+    </header>
+    <p class="note">同名额度组一起冷却。额度独立的 Key 请将额度组留空。</p>
+    <p class="note" id="replace-note" hidden>Key 留空保留原值；更换 Key 会解除暂停。</p>
+    <div id="batch-area" hidden>
+      <label>每行一个 Key<textarea id="batch-input" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
+      <div class="actions">
+        <label>额度组<input id="batch-group" placeholder="独立"></label>
+        <button id="batch-apply">加入列表</button>
+      </div>
+    </div>
+    <div id="key-list"></div>
+    </section>
+  </template>
+
+  <template id="target-row">
+    <div class="target-row">
+      <div class="target-head">
+        <label class="check"><input type="checkbox" class="enabled"><span></span></label>
+        <div class="actions">
+          <button class="arrow up" title="上移">↑</button>
+          <button class="arrow down" title="下移">↓</button>
+          <button class="danger delete">移除</button>
+        </div>
+      </div>
+      <div class="target-fields">
+        <label>实际模型<select class="model" required></select></label>
+        <label>额度组<input class="group" placeholder="独立"></label>
+      </div>
+    </div>
+  </template>
+
+  <template id="key-row">
+    <div class="key-row">
+      <label>名称<input class="label" required></label>
+      <label>Key<input class="secret" type="password" spellcheck="false" autocomplete="new-password" placeholder="输入 Key"></label>
+      <label>额度组<input class="group" placeholder="独立"></label>
+      <div class="actions">
+        <label class="check"><input type="checkbox" class="enabled">启用</label>
+        <button class="danger">移除</button>
+      </div>
+    </div>
+  </template>
+
+  <template id="inherit-form">
+    <p>恢复后将删除独立规则，之后随全局规则更新。</p>
+  </template>
+
+  <template id="limit-form">
+    <div class="grid">
+      <label class="wide">默认重试间隔（秒）<input id="retry-interval" type="number" min="1" step="1" required></label>
+      <p class="note wide">跟随默认间隔的规则按此值重试。轮换时有独立额度可立即切换；Magpie 或服务端要求等得更久时，以较长时间为准。</p>
+      <label>最长等待（秒）<input id="max-wait" type="number" min="0" required></label>
+      <label>最多重试次数<input id="max-retries" type="number" min="0" required></label>
+    </div>
+    <p class="note">最长等待、最多重试次数填 0 表示不限制。修改仅对新请求生效。</p>
+  </template>
+
+  <template id="rule-form">
+    <div class="grid">
+      <label>匹配条件<select id="field">
+        <option value="status">HTTP 状态码</option>
+        <option value="code">错误码 code</option>
+        <option value="type">错误类型 type</option>
+        <option value="contains">消息包含</option>
+        <option value="regex">消息正则匹配</option>
+        <option value="network">网络异常</option>
+      </select></label>
+      <label>处理方式<select id="action">
+        <option value="rotate">冷却并切换目标</option>
+        <option value="retry">等待后重试原目标</option>
+        <option value="pause">暂停当前目标并切换</option>
+        <option value="return">原样返回</option>
+      </select></label>
+      <label class="wide">匹配值<textarea id="value" required rows="2" spellcheck="false"></textarea></label>
+      <label>等待方式<select id="mode">
+        <option value="default">跟随默认间隔</option>
+        <option value="fixed">固定间隔</option>
+        <option value="linear">线性递增</option>
+        <option value="exponential">指数退避</option>
+        <option value="sequence">自定义序列</option>
+      </select></label>
+      <label>起始间隔（秒）<input type="number" id="seconds" required min="0.001" step="any"></label>
+      <label>等待序列（秒）<input id="sequence" required placeholder="例如 5, 15, 30"></label>
+      <label>单次等待上限（秒）<input type="number" id="cap" min="0.001" step="any" required></label>
+      <label>最多重试次数（0 不限）<input type="number" id="max-retries" min="0" required></label>
+    </div>
+    <p class="note" id="time-note">服务端要求更久时按更长时间等待。自定义序列用完后重复最后一个间隔。</p>
+    <div class="actions">
+      <label class="check"><input id="enabled" type="checkbox">启用规则</label>
+      <label class="check"><input id="jitter" type="checkbox">随机浮动 ±20%</label>
+    </div>
+  </template>
+  <script src="app.js"></script>
+</body>
+</html>
