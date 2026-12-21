@@ -7,7 +7,7 @@ const pages = document.querySelectorAll('nav button')
 const scheme = matchMedia('(prefers-color-scheme: dark)')
 let config
 let statusData
-let page = 'providers'
+let page = 'overview'
 let polling = false
 let saving = false
 const testing = new Set()
@@ -626,16 +626,25 @@ function renderKeyStates() {
 
 function requestRow(item) {
   const row = element('details', 'row request')
-  row.dataset.id = page === 'history' ? `${item.id}:${item.time}:${item.action}` : item.id
+  row.dataset.id = item.id
   const header = element('summary', 'request-head')
   const result = [item.status, item.code].filter(Boolean).join(' · ')
   const source = [item.provider, item.key, result].filter(Boolean).join(' · ')
   const info = describe(`${item.model} · ${item.client}`, source)
   if (page === 'history') {
-    const date = new Date(item.time)
-    const clock = element('time', 'muted', date.toLocaleTimeString('zh-CN', { hour12: false }))
-    clock.title = date.toLocaleString('zh-CN')
-    header.append(clock, info, element('span', 'outcome', item.action))
+    const clock = element('time', 'muted', localTime(item.time))
+    clock.title = new Date(item.time).toLocaleString('zh-CN')
+    const target = [item.provider, item.key, item.targetModel].filter(Boolean).join(' / ')
+    info.lastChild.textContent = target || '未发送上游'
+    const outcome = element('span', `outcome ${item.result}`, item.test ? `测试 · ${item.action}` : item.action)
+    header.append(clock, info, element('span', 'muted', `${item.attempts} 次 · ${durationText(item.time - item.startedAt)}`), outcome)
+    row.ontoggle = () => {
+      if (!row.open) return
+      row.ontoggle = null
+      const timeline = element('ol', 'timeline')
+      row.append(timeline)
+      loadEvents(item.id, timeline, 0)
+    }
   }
   if (page === 'active') {
     const left = secondsLeft(item.until)
@@ -650,8 +659,8 @@ function requestRow(item) {
     ['客户端', item.client], ['客户端标识', item.callerAgent],
     [/^magpie(?:[\/\s]|$)/i.test(item.userAgent) ? '网关 UA（非原始客户端 UA）' : '收到的 UA', item.userAgent],
     ['转发链路', item.via], ['插件入口', `${item.protocol} · ${item.path}`], ['实际模型', item.targetModel],
-    ['错误类型', item.type], ['错误码', item.code], ['错误详情', item.error], ['命中规则', item.rule],
-    ['等待来源', item.waitReason], ['目标轨迹', item.trace.join(' → ')],
+    ['状态码', item.status], ['错误类型', item.type], ['错误码', item.code], ['错误详情', item.error], ['命中规则', item.rule],
+    ['等待来源', item.waitReason], ['目标轨迹', page === 'active' && item.trace.join(' → ')],
   ]
   for (const [label, value] of fields) {
     if (!value) continue
@@ -670,11 +679,13 @@ function renderPower() {
   byId('power-note').hidden = config.enabled
 }
 
-function renderStatus(unchangedHistory = false) {
+function renderStatus() {
   if (!statusData) return
   renderPower()
   byId('count').textContent = statusData.active.length ? ` ${statusData.active.length}` : ''
-  if (unchangedHistory) return
+  message('records-error', statusData.records.error)
+  if (page === 'overview' || page === 'history') return loadReport()
+  if (page === 'settings') return renderRetention()
   if (page === 'providers') {
     byId('refresh-note').hidden = !statusData.needsRefresh
     const selector = byId('gateway-alias')
@@ -695,7 +706,7 @@ function renderStatus(unchangedHistory = false) {
   list.replaceChildren(...statusData[page].map(requestRow))
   for (const row of list.querySelectorAll('details')) row.open = expanded.has(row.dataset.id)
   if (selected) Array.from(list.querySelectorAll('button')).find(control => control.dataset.id === selected)?.focus({ preventScroll: true })
-  if (!list.childElementCount) list.append(element('p', 'empty', page === 'active' ? '当前没有运行中的请求' : '暂无请求记录'))
+  if (!list.childElementCount) list.append(element('p', 'empty', '当前没有运行中的请求'))
 }
 
 function render(scope = byId('scope').value) {
@@ -713,7 +724,10 @@ function render(scope = byId('scope').value) {
 
 function showPage(next, scope = '') {
   if (!config) return
+  reportKey = ''
   page = next
+  message('report-error', '')
+  message('saved', '')
   message('error', '')
   render(scope)
 }
@@ -726,7 +740,7 @@ async function refresh() {
       config = await request('config')
       render()
     }
-    const next = await request('status')
+    const next = await request('status?brief=1')
     if (next.revision !== config.revision && !saving) {
       config.enabled = next.enabled
       if (!editor.open) {
@@ -734,10 +748,9 @@ async function refresh() {
         render()
       }
     }
-    const unchanged = page === 'history' && JSON.stringify(next.history) === JSON.stringify(statusData?.history)
     statusData = next
     message('offline', '')
-    renderStatus(unchanged)
+    renderStatus()
   } catch (error) {
     message('offline', `刷新失败，正在重连：${error.message}`)
   } finally {
@@ -765,6 +778,7 @@ for (const tab of pages) tab.onclick = () => showPage(tab.dataset.page)
 window.addEventListener('hashchange', setTheme)
 scheme.addEventListener('change', setTheme)
 document.addEventListener('visibilitychange', refresh)
+setupReports()
 setTheme()
 refresh()
 setInterval(refresh, 1500)

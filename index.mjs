@@ -149,7 +149,7 @@ async function withHeartbeat(pending, controller, protocol) {
 }
 
 export const RetryHubPlugin = async (input, options = {}) => {
-  const pool = createPool(availableTargets)
+  const pool = createPool(availableTargets, input.directory)
   let config
   let routes = new Map()
   let getStored
@@ -310,7 +310,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const compatibleRoute = { ...route, alias, providers }
     const pending = pool.run(gatewayTest ? { ...current, maxWait: 0 } : current, compatibleRoute, payload, controller,
       (provider, key, requestSignal, targetModel) => send(provider, key, payload, protocol, targetModel, headers, requestSignal),
-      { gatewayTest, mismatch, client: gatewayTest ? "管理页网关测试" : client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname + url.search })
+      { gatewayTest, mismatch, client: gatewayTest ? "管理页网关测试" : client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname })
     const response = await (payload.stream ? withHeartbeat(pending, controller, protocol) : pending)
     if (!response.ok) response.headers.set("X-Magpie-Provider", "retryhub")
     return response

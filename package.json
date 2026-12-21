@@ -8,7 +8,7 @@
     "type": "git",
     "url": "https://github.com/SorenBoot/magpie-plugin-retryhub.git"
   },
-  "files": ["index.mjs", "pool.mjs", "retry.mjs", "stream.mjs", "server.mjs", "web", "README.md"],
+  "files": ["index.mjs", "pool.mjs", "records.mjs", "retry.mjs", "stream.mjs", "server.mjs", "web", "README.md"],
   "keywords": ["magpie", "magpie-plugin", "retryhub", "automatic-retry", "api-key-rotation", "rate-limiting", "round-robin", "failover"],
   "magpie": {
     "name": "无限轮询重试助手",

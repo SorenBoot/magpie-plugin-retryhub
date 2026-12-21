@@ -11,10 +11,12 @@
 <body>
   <main>
     <nav aria-label="重试助手">
-      <button data-page="providers" aria-pressed="true">提供商</button>
+      <button data-page="overview" aria-pressed="true">数据概览</button>
+      <button data-page="providers" aria-pressed="false">提供商</button>
       <button data-page="rules" aria-pressed="false">重试规则</button>
       <button data-page="active" aria-pressed="false">运行中<span id="count"></span></button>
       <button data-page="history" aria-pressed="false">请求记录</button>
+      <button data-page="settings" aria-pressed="false">设置</button>
     </nav>
     <div class="power-bar">
       <span id="power-state" role="status">正在读取状态…</span>
@@ -23,7 +25,43 @@
     <p class="note" id="power-note" hidden>已停止现有请求，不接收新请求。重新启用后需在客户端重新发送。</p>
     <div id="error" role="alert" hidden></div>
     <div id="offline" role="status" hidden></div>
+    <div id="records-error" role="status" hidden></div>
+    <div id="report-error" role="alert" hidden></div>
     <p id="loading" role="status">正在读取配置…</p>
+    <section id="overview" hidden>
+      <header class="bar">
+        <h1>请求统计</h1>
+        <select id="range" aria-label="统计时间范围">
+          <option value="today">今天</option><option value="yesterday">昨天</option>
+          <option value="week">近 7 天</option><option value="month">近 30 天</option>
+        </select>
+      </header>
+      <div class="panel" id="get-started" hidden>
+        <p>添加提供商或轮询组后，即可通过 Magpie 调用模型。</p>
+        <button class="primary" id="setup">配置提供商</button>
+      </div>
+      <div class="panel">
+        <div class="metrics" id="client-counts"></div>
+        <div class="metrics" id="call-counts"></div>
+        <div id="retry-rates"></div>
+      </div>
+      <p class="note">按本地时间统计已结束的请求和上游调用，不含管理页测试。取消不计入成功率。</p>
+      <div id="trends">
+        <div class="panel chart" id="requests-chart"></div>
+        <div class="panel chart" id="retries-chart"></div>
+      </div>
+      <header class="bar">
+        <h2>上游调用质量</h2>
+        <select id="dimension" aria-label="汇总方式">
+          <option value="provider">按提供商</option><option value="key">按 Key</option>
+          <option value="model">按上游模型</option><option value="alias">按调用名称</option>
+        </select>
+      </header>
+      <div class="panel" id="quality">
+        <table aria-label="上游调用质量"><thead><tr id="quality-head"></tr></thead><tbody id="quality-rows"></tbody></table>
+        <p class="empty" id="no-calls" hidden>所选时段内没有上游调用</p>
+      </div>
+    </section>
     <section id="providers" hidden>
       <header class="bar">
         <h1>轮询组与提供商</h1>
@@ -63,8 +101,38 @@
       <div class="panel" id="active-list"></div>
     </section>
     <section id="history" hidden>
-      <header class="bar"><h1>请求记录</h1><span class="muted">最近的记录在前</span></header>
+      <header class="bar">
+        <h1>请求记录</h1>
+        <div class="actions">
+          <select id="history-filter" aria-label="筛选请求">
+            <option value="all">全部请求</option><option value="success">成功</option><option value="failed">失败</option>
+            <option value="cancelled">已取消</option><option value="test">管理页测试</option>
+          </select>
+          <button id="export">导出全部 CSV</button>
+        </div>
+      </header>
+      <label id="export-path" hidden>已导出到本机<input readonly></label>
       <div class="panel" id="history-list"></div>
+      <div class="bar">
+        <span id="page-count" class="muted"></span>
+        <div class="actions"><button id="prev" disabled>上一页</button><button id="next" disabled>下一页</button></div>
+      </div>
+    </section>
+    <section id="settings" hidden>
+      <header class="bar"><h1>数据保留</h1></header>
+      <div class="panel" id="retention">
+        <div class="grid">
+          <label>请求明细（天）<input type="number" min="1" max="3650" required id="detail-days"></label>
+          <label>汇总统计（天）<input type="number" min="1" max="3650" required id="stat-days"></label>
+        </div>
+        <p class="note">默认保留明细 7 天、统计 90 天。缩短期限会立即删除过期数据。</p>
+        <div class="actions"><button class="primary" id="save-retention">保存</button><span id="saved" role="status" class="available"></span></div>
+      </div>
+      <header class="bar"><h2>清空数据</h2></header>
+      <div class="panel">
+        <div class="row"><span class="description">删除请求明细，保留汇总统计</span><button class="danger" id="clear-details">清空明细</button></div>
+        <div class="row"><span class="description">删除请求明细和汇总统计</span><button class="danger" id="clear-all">全部清空</button></div>
+      </div>
     </section>
   </main>
 
@@ -80,6 +148,9 @@
     </footer>
   </dialog>
 
+  <template id="clear-form">
+    <p id="clear-note"></p>
+  </template>
   <template id="provider-form">
     <div class="grid">
       <label>名称<input id="name" required autocomplete="off" placeholder="提供商名称"></label>
@@ -222,6 +293,7 @@
       <label class="check"><input id="jitter" type="checkbox">随机浮动 ±20%</label>
     </div>
   </template>
+  <script src="reports.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

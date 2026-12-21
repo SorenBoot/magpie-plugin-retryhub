@@ -47,6 +47,7 @@ function failureFor(response, payload, text) {
     code: String(code ?? ""),
     type: String(error?.type ?? payload?.type ?? ""),
     message: String(message || (!payload && text.trim()) || response.statusText),
+    rawBody: typeof payload === "string" || (!payload && Boolean(text.trim())),
     retryAfterMs: timers[0].milliseconds,
     cooldownSource: timers[0].milliseconds ? timers[0].source : "",
     scope: rest ? "account" : "group",
@@ -82,15 +83,62 @@ function hasOutput(payload) {
   })
 }
 
+function isFailure(payload, event) {
+  return payload?.error || payload?.response?.error || payload?.status === "failed"
+    || payload?.success === false || /^[45]\d{2}$/.test(payload?.code) || payload?.response?.status === "failed"
+    || ["error", "response.failed", "response.incomplete"].some(name => name === payload?.type || name === event)
+}
+
 function inspectFrame(response, payload, text, event, remember) {
   const type = payload?.type ?? event
   if (responseEvents.includes(type)) remember(payload?.response?.id ?? payload?.id)
   if (event === undefined && payload?.object === "response") remember(payload.id)
   if (response.ok && hasOutput(payload)) return { output: true }
-  if (!response.ok || payload?.error || payload?.response?.error || payload?.status === "failed"
-    || payload?.success === false || /^[45]\d{2}$/.test(payload?.code)
-    || payload?.response?.status === "failed" || type === "response.failed" || type === "error" || event === "error" || event === "response.failed") {
+  if (!response.ok || isFailure(payload, event)) {
     return { failure: failureFor(response, payload, text) }
+  }
+}
+
+function eventData(frame) {
+  const lines = frame.split(/\r?\n/)
+  const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim() ?? ""
+  const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n")
+  return { event, data }
+}
+
+export function trackStream(response) {
+  const decoder = new TextDecoder()
+  let pending = ""
+  let complete = false
+  let failure
+  function inspect(frame) {
+    const { event, data } = eventData(frame)
+    if (data.trim() === "[DONE]") {
+      complete = true
+      return
+    }
+    const payload = parse(data)
+    const type = payload?.type ?? event
+    if (isFailure(payload, event)) {
+      failure = failureFor(response, payload, "")
+      return
+    }
+    if (type === "response.completed" || type === "message_stop"
+      || (Array.isArray(payload?.choices) && payload.choices.some(choice => choice?.finish_reason))
+      || (Array.isArray(payload?.candidates) && payload.candidates.some(candidate => candidate?.finishReason))) complete = true
+  }
+  return {
+    write(chunk) {
+      pending += decoder.decode(chunk, { stream: true })
+      const frames = pending.split(/\r?\n\r?\n/)
+      pending = frames.pop().slice(-prefixLimit)
+      for (const frame of frames) inspect(frame)
+    },
+    end() {
+      if (pending) inspect(pending + decoder.decode())
+      if (failure) return failure
+      if (!complete) return { status: 502, code: "incomplete_stream", message: "事件流在结束标记前断开。" }
+    },
   }
 }
 
@@ -123,18 +171,16 @@ async function inspectPrefix(response, reader, signal, remember, chunks, require
     if (!done && !decoded.includes("\n")) continue
     let boundary
     while ((boundary = text.match(/\r?\n\r?\n/))) {
-      const lines = text.slice(0, boundary.index).split(/\r?\n/)
+      const { event, data } = eventData(text.slice(0, boundary.index))
       text = text.slice(boundary.index + boundary[0].length)
-      const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim() ?? ""
-      const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n")
       if (!event && !data) continue
       if (data.trim() === "[DONE]") break prefix
       const result = inspectFrame(response, parse(data), data, event, remember)
-      if (result) return { finished: done, result }
+      if (result) return { finished: done, result: { ...result, events: true } }
     }
     if (done) break
   }
-  if (response.ok && !requireOutput && bytes >= prefixLimit) return { finished }
+  if (response.ok && !requireOutput && bytes >= prefixLimit) return { finished, result: { events } }
   const failure = !response.ok ? failureFor(response, undefined, text) : {
     status: 502, code: "empty_response", type: "retryhub_error", message: "上游未返回可识别的模型输出。", retryAfterMs: 0,
   }

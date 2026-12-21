@@ -121,6 +121,7 @@ export function serve(port, read, save, pool, catalog, probe, routing) {
   const token = randomUUID()
   const files = new Map([
     ["/", ["app.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
+    ["/reports.js", ["reports.js", "text/javascript"]],
     ["/style.css", ["style.css", "text/css"]], ["/icon.svg", ["icon.svg", "image/svg+xml"]],
   ])
   let saving = false
@@ -162,8 +163,22 @@ export function serve(port, read, save, pool, catalog, probe, routing) {
       if (!config) return json(503, { error: "请先在 Magpie 的提供商列表中刷新模型，再重新打开本页。" })
       if (request.method === "GET" && path === "/api/config") return json(200, masked(config))
       if (request.method === "GET" && path === "/api/accounts") return json(200, await catalog())
-      if (request.method === "GET" && path === "/api/status") return json(200, { ...pool.status(config), ...routing() })
+      if (request.method === "GET" && (path === "/api/status" || path === "/api/status?brief=1")) {
+        return json(200, { ...pool.status(config, path === "/api/status"), ...routing() })
+      }
       const data = JSON.parse(Buffer.concat(parts).toString("utf8"))
+      if (request.method === "POST") {
+        const records = pool.records
+        if (path === "/api/overview") return json(200, records.overview(data.range))
+        if (path === "/api/history") return json(200, records.history(data.page, data.filter))
+        if (path === "/api/events") return json(200, records.events(data.id, data.after))
+        if (path === "/api/export") return json(200, await records.exportCsv())
+        if (path === "/api/retention" || path === "/api/clear") {
+          if (path === "/api/retention") records.retain(data)
+          if (path === "/api/clear") records.clear(data.scope)
+          return json(200, records.status())
+        }
+      }
       if (request.method === "POST" && path === "/api/discover") {
         if (typeof data.baseUrl !== "string" || typeof data.secret !== "string") return json(400, { error: "请填写接口地址和 API Key。" })
         const url = new URL(data.baseUrl)
