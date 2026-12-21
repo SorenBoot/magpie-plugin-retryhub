@@ -109,6 +109,8 @@ export function serve(port, read, save, pool, catalog, probe) {
     ["/style.css", ["style.css", "text/css"]], ["/icon.svg", ["icon.svg", "image/svg+xml"]],
   ])
   let saving = false
+  let waitingForPort = false
+  let retryTimer
   const server = createServer(async (request, response) => {
     function json(status, data) {
       response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" })
@@ -187,7 +189,22 @@ export function serve(port, read, save, pool, catalog, probe) {
       return json(400, { error: error instanceof SyntaxError || error instanceof TypeError ? "配置格式错误。" : error.message })
     }
   })
-  server.on("error", error => console.error(`无限轮询重试助手：管理端口 ${port} 启动失败（${error.code}）。`))
+  server.on("error", error => {
+    if (error.code !== "EADDRINUSE") {
+      console.error(`无限轮询重试助手：管理端口 ${port} 启动失败（${error.code}）。`)
+      return
+    }
+    if (!waitingForPort) console.error(`无限轮询重试助手：管理端口 ${port} 暂被占用，释放后将自动启动。`)
+    waitingForPort = true
+    retryTimer = setTimeout(() => server.listen(port, "127.0.0.1").unref(), 1000)
+    retryTimer.unref()
+  })
+  server.on("listening", () => {
+    if (!waitingForPort) return
+    waitingForPort = false
+    console.info(`无限轮询重试助手：管理端口 ${port} 已恢复。`)
+  })
+  server.on("close", () => clearTimeout(retryTimer))
   server.listen(port, "127.0.0.1").unref()
   return server
 }
