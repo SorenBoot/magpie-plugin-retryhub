@@ -12,6 +12,7 @@ let polling = false
 let saving = false
 const testing = new Set()
 const testResults = new Map()
+const testModels = new Map()
 
 function setTheme() {
   const theme = location.hash.slice(1)
@@ -253,6 +254,16 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       enabled: row.querySelector('.enabled').checked, group: row.querySelector('.group').value.trim(),
     })) : Array.from(byId('key-list').children, readKey)
     if (!keys.length) return message('save-error', managed ? '请从 Magpie 至少选择一个目标。' : '请添加至少一个 Key。')
+    const modelMap = Object.create(null)
+    for (const row of byId('model-map').children) {
+      const alias = row.querySelector('.mapping-alias').value.trim()
+      const model = row.querySelector('.mapping-model').value.trim()
+      if (!alias || !model) return message('save-error', '请填写调用名称和上游模型 ID。')
+      modelMap[alias] ??= []
+      if (modelMap[alias].includes(model)) return message('save-error', `重复映射：${alias} → ${model}。请移除重复行。`)
+      modelMap[alias].push(model)
+    }
+    if (!managed && !Object.keys(modelMap).length) return message('save-error', '请添加至少一条模型映射。')
     const updated = {
       ...current, keys,
       name: byId('name').value.trim(),
@@ -263,8 +274,7 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       enabled: byId('enabled').checked,
       ...(managed ? { source: 'magpie', models: [byId('alias').value.trim()], pool: byId('name').value.trim() } : {
         baseUrl: byId('base-url').value.trim(),
-        modelMap: Object.fromEntries(Array.from(byId('model-map').children, row => [row.querySelector('.mapping-alias').value.trim(), row.querySelector('.mapping-model').value.trim()]).filter(pair => pair[0] && pair[1])),
-        models: Array.from(byId('model-map').children, row => row.querySelector('.mapping-alias').value.trim()).filter(Boolean),
+        modelMap, models: Object.keys(modelMap),
         pool: byId('pool').value.trim(), priority: byId('priority').valueAsNumber,
       }),
     }
@@ -272,8 +282,6 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   }, provider && (() => saveProviders(config.providers.filter(item => item !== provider))))
   byId('enabled').checked = current.enabled
   byId('base-url').value = current.baseUrl || ''
-  byId('models').value = current.models.join(', ')
-  byId('model-map').replaceChildren(...current.models.map(alias => mappingRow(alias, current.modelMap?.[alias] ?? alias)))
   byId('pool-options').replaceChildren(...Array.from(new Set(config.providers.map(item => item.pool || (item.source === 'magpie' ? item.name : '')).filter(Boolean)), pool => new Option(pool, pool)))
   byId('group-interval').placeholder = `跟随全局（${config.retryInterval} 秒）`
   byId('group-interval').value = current.retryInterval || ''
@@ -284,7 +292,7 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     byId('discovery').hidden = true
     byId('pool-note').hidden = true
     byId('protocol-note').hidden = false
-    for (const field of ['protocol', 'base-url', 'models', 'pool', 'priority']) byId(field).parentElement.hidden = true
+    for (const field of ['protocol', 'base-url', 'pool', 'priority']) byId(field).parentElement.hidden = true
     byId('models-label').hidden = true
     byId('name').placeholder = '轮询组名称'
     const alias = byId('alias')
@@ -293,6 +301,9 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     alias.oninput = () => { byId('alias-note').textContent = `调用模型：retryhub/${alias.value.trim() || 'gpt-main'}` }
     alias.oninput()
     return showTargets(current.keys ?? [])
+  }
+  for (const alias of current.models) {
+    for (const model of current.modelMap[alias]) mappingRow(alias, model)
   }
   byId('discovery').hidden = false
   if (provider) {
@@ -330,16 +341,15 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     result.textContent = '正在读取模型列表…'
     result.hidden = false
     try {
-      const found = await request('discover', 'POST', { baseUrl: byId('base-url').value.trim(), secret })
+      const found = await request('discover', 'POST', { baseUrl: byId('base-url').value.trim(), secret, protocol: byId('protocol').value })
       if (!found.ok) return message('discover-result', found.error)
       const choices = byId('model-picker')
       choices.replaceChildren(...found.models.map(model => new Option(model, model)))
       byId('model-picker-label').hidden = !found.models.length
       byId('add-model').hidden = !found.models.length
       if (found.protocol === 'gemini') byId('protocol').value = 'gemini'
-      result.textContent = found.protocol === 'gemini'
-        ? `检测到 Gemini 协议，找到 ${found.models.length} 个模型。`
-        : `检测到 OpenAI 兼容模型列表（Responses / Chat Completions），找到 ${found.models.length} 个模型；具体推理协议请按服务商支持情况选择。`
+      const format = { gemini: 'Gemini', messages: 'Messages', 'openai-compatible': 'OpenAI 兼容' }[found.protocol]
+      result.textContent = `已读取 ${found.models.length} 个模型（${format}列表）。保存后点「测试」验证推理协议。`
     } catch (error) {
       message('discover-result', error.message)
     } finally {
@@ -356,11 +366,13 @@ function mappingRow(alias, model) {
   const row = element('div', 'mapping-row')
   const aliasInput = document.createElement('input')
   aliasInput.className = 'mapping-alias'
+  aliasInput.setAttribute('aria-label', '调用名称')
   aliasInput.placeholder = '调用名称，例如 d1'
   aliasInput.value = alias
   aliasInput.required = true
   const modelInput = document.createElement('input')
   modelInput.className = 'mapping-model'
+  modelInput.setAttribute('aria-label', '上游模型 ID')
   modelInput.placeholder = '上游模型 ID，例如 deepseek-flash'
   modelInput.value = model
   modelInput.required = true
@@ -381,9 +393,18 @@ function providerPanel(provider) {
   const detail = [protocol, mode, provider.retryInterval ? `重试间隔 ${provider.retryInterval} 秒` : `跟随全局 ${config.retryInterval} 秒`, `并发 ${provider.concurrency}`]
   if (provider.pool) detail.push(`池：${provider.pool} · 优先级 ${provider.priority}`)
   const info = describe(provider.enabled ? provider.name : `${provider.name}（未启用）`, detail.join(' · '))
-  info.append(element('div', 'models', provider.source === 'magpie'
-    ? `retryhub/${provider.models[0]}`
-    : provider.models.map(alias => `${alias} → ${provider.modelMap?.[alias] ?? alias}`).join('、')))
+  const mappings = provider.source === 'magpie' ? [] : provider.models.flatMap(alias => provider.modelMap[alias].map(targetModel => ({ alias, targetModel })))
+  const choices = mappings.map(item => `${item.alias} → ${item.targetModel}`)
+  info.append(element('div', 'models', choices.length ? choices.join('、') : `retryhub/${provider.models[0]}`))
+  const selector = element('select', 'test-model')
+  if (mappings.length > 1) {
+    const label = element('label', 'muted', '单 Key 测试模型')
+    selector.append(...choices.map(choice => new Option(choice, choice)))
+    if (choices.includes(testModels.get(provider.id))) selector.value = testModels.get(provider.id)
+    selector.onchange = () => testModels.set(provider.id, selector.value)
+    label.append(selector)
+    info.append(label)
+  }
   const actions = element('div', 'actions')
   actions.append(button('规则', () => showPage('rules', provider.id)), button('编辑', () => editProvider(provider)))
   header.append(info, actions)
@@ -399,7 +420,7 @@ function providerPanel(provider) {
     resume.title = '解除暂停，不清除上游冷却时间'
     resume.hidden = true
     const controls = element('div', 'actions')
-    const test = button(testing.has(key.id) ? '测试中…' : '测试', () => testTarget(provider, key), 'test')
+    const test = button(testing.has(key.id) ? '测试中…' : '测试', () => testTarget(provider, key, mappings[selector.selectedIndex]), 'test')
     test.disabled = testing.has(key.id) || !config.enabled || !provider.enabled || !key.enabled
     test.title = '只发送一次小请求，最多等待 15 秒，不重试'
     controls.append(test, resume)
@@ -413,14 +434,14 @@ function providerPanel(provider) {
   return panel
 }
 
-async function testTarget(provider, key) {
+async function testTarget(provider, key, mapping) {
   testing.add(key.id)
   testResults.set(key.id, '正在测试，最多等待 15 秒；不会重试。')
   renderProviders()
   renderStatus()
   try {
-    const result = await request('test', 'POST', { providerId: provider.id, keyId: key.id })
-    const details = [result.status && `HTTP ${result.status}`, result.code, result.error].filter(Boolean).join(' · ')
+    const result = await request('test', 'POST', { providerId: provider.id, keyId: key.id, ...mapping })
+    const details = [result.targetModel, result.status && `HTTP ${result.status}`, result.code, result.error].filter(Boolean).join(' · ')
     testResults.set(key.id, result.ok ? `测试成功 · ${result.targetModel}` : `测试未成功${details ? ` · ${details}` : ''}`)
   } catch (error) {
     testResults.set(key.id, `测试未成功 · ${error.message}`)
@@ -430,6 +451,24 @@ async function testTarget(provider, key) {
       renderProviders()
       renderStatus()
     }
+  }
+}
+
+async function testGateway() {
+  const selector = byId('gateway-alias')
+  const alias = selector.value
+  selector.disabled = true
+  byId('gateway-test').disabled = true
+  message('gateway-result', `正在通过 Magpie 测试 retryhub/${alias}，最多等待 15 秒。`)
+  try {
+    const result = await request('test', 'POST', { gateway: true, alias })
+    const details = [result.ok ? '网关测试成功' : '网关测试未成功', `retryhub/${alias}`, result.provider, result.key, result.targetModel, result.status && `HTTP ${result.status}`, result.error]
+    message('gateway-result', details.filter(Boolean).join(' · '))
+  } catch (error) {
+    message('gateway-result', `网关测试未成功 · ${error.message}`)
+  } finally {
+    selector.disabled = false
+    byId('gateway-test').disabled = !config.enabled
   }
 }
 
@@ -636,7 +675,19 @@ function renderStatus(unchangedHistory = false) {
   renderPower()
   byId('count').textContent = statusData.active.length ? ` ${statusData.active.length}` : ''
   if (unchangedHistory) return
-  if (page === 'providers') return renderKeyStates()
+  if (page === 'providers') {
+    byId('refresh-note').hidden = !statusData.needsRefresh
+    const selector = byId('gateway-alias')
+    const aliases = statusData.aliases
+    byId('gateway').hidden = !aliases.length
+    if (selector.options.length !== aliases.length || aliases.some((alias, index) => selector.options[index].value !== alias)) {
+      const selected = selector.value
+      selector.replaceChildren(...aliases.map(alias => new Option(`retryhub/${alias}`, alias)))
+      if (aliases.includes(selected)) selector.value = selected
+    }
+    byId('gateway-test').disabled = !config.enabled || selector.disabled
+    return renderKeyStates()
+  }
   if (page === 'rules') return
   const list = byId(`${page}-list`)
   const expanded = new Set(Array.from(list.querySelectorAll('details[open]'), row => row.dataset.id))
@@ -703,6 +754,8 @@ editor.onclose = () => {
 editor.oncancel = event => { if (saving) event.preventDefault() }
 byId('cancel').onclick = () => editor.close()
 byId('add-provider').onclick = () => editProvider()
+byId('gateway-test').onclick = testGateway
+byId('gateway-alias').onchange = () => message('gateway-result', '')
 byId('add-group').onclick = () => editProvider(undefined, true)
 byId('edit-limits').onclick = editLimits
 byId('scope').onchange = () => renderRules(byId('scope').value)

@@ -1,5 +1,4 @@
 const prefixLimit = 64 * 1024
-const openingEvents = ["response.created", "response.in_progress", "response.queued", "message_start", "ping"]
 const responseEvents = ["response.created", "response.in_progress", "response.completed"]
 
 function delay(value, unit = "seconds") {
@@ -44,7 +43,7 @@ function failureFor(response, payload, text) {
     { source: "Magpie 账号冷却", milliseconds: delay(rest) },
   ].sort((left, right) => right.milliseconds - left.milliseconds)
   return {
-    status: response.ok && status ? Number(status) : response.status,
+    status: response.ok ? Number(status ?? 502) : response.status,
     code: String(code ?? ""),
     type: String(error?.type ?? payload?.type ?? ""),
     message: String(message || (!payload && text.trim()) || response.statusText),
@@ -63,6 +62,8 @@ function parse(text) {
 }
 
 function hasOutput(payload) {
+  if (payload?.type === "response.output_item.added" && /_call$/.test(payload.item?.type)) return true
+  if (payload?.type === "content_block_start" && (payload.content_block?.type === "tool_use" || payload.content_block?.text)) return true
   const output = payload?.response?.output ?? payload?.output
   if (Array.isArray(output) && output.some(item => item.text || item.encrypted_content || /_call$/.test(item.type) || hasOutput(item))) return true
   const content = payload?.message?.content ?? payload?.content
@@ -85,14 +86,12 @@ function inspectFrame(response, payload, text, event, remember) {
   const type = payload?.type ?? event
   if (responseEvents.includes(type)) remember(payload?.response?.id ?? payload?.id)
   if (event === undefined && payload?.object === "response") remember(payload.id)
-  if (hasOutput(payload)) return { output: true }
+  if (response.ok && hasOutput(payload)) return { output: true }
   if (!response.ok || payload?.error || payload?.response?.error || payload?.status === "failed"
     || payload?.success === false || /^[45]\d{2}$/.test(payload?.code)
     || payload?.response?.status === "failed" || type === "response.failed" || type === "error" || event === "error" || event === "response.failed") {
     return { failure: failureFor(response, payload, text) }
   }
-  if (openingEvents.includes(type) || Array.isArray(payload?.choices)) return
-  return {}
 }
 
 async function inspectPrefix(response, reader, signal, remember, chunks, requireOutput) {
@@ -101,7 +100,7 @@ async function inspectPrefix(response, reader, signal, remember, chunks, require
   let text = ""
   let bytes = 0
   let finished = false
-  while (bytes < prefixLimit) {
+  prefix: while (bytes < prefixLimit) {
     const { value, done } = await reader.read()
     finished = done
     signal?.throwIfAborted()
@@ -117,7 +116,7 @@ async function inspectPrefix(response, reader, signal, remember, chunks, require
       const payload = parse(text)
       if (!done && payload === undefined) continue
       const result = inspectFrame(response, payload, text, undefined, remember)
-      if (!requireOutput || result?.failure || result?.output) return { finished: done, result }
+      if (result) return { finished: done, result }
       break
     }
     if (done) text += "\n\n"
@@ -129,22 +128,24 @@ async function inspectPrefix(response, reader, signal, remember, chunks, require
       const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim() ?? ""
       const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n")
       if (!event && !data) continue
+      if (data.trim() === "[DONE]") break prefix
       const result = inspectFrame(response, parse(data), data, event, remember)
-      if (result && (!requireOutput || result.failure || result.output)) return { finished: done, result }
+      if (result) return { finished: done, result }
     }
     if (done) break
   }
-  const failure = !response.ok ? failureFor(response, undefined, text) : requireOutput ? {
-    status: 502, code: "empty_response", type: "retryhub_error", message: "上游未返回可识别的模型输出，不能判定测试成功。", retryAfterMs: 0,
-  } : undefined
+  if (response.ok && !requireOutput && bytes >= prefixLimit) return { finished }
+  const failure = !response.ok ? failureFor(response, undefined, text) : {
+    status: 502, code: "empty_response", type: "retryhub_error", message: "上游未返回可识别的模型输出。", retryAfterMs: 0,
+  }
   return { finished, result: { failure } }
 }
 
 export async function inspectResponse(response, signal, onResponseId, requireOutput = false) {
   if (!response.body) {
     signal?.throwIfAborted()
-    if (response.ok && requireOutput) return { response, failure: { status: 502, code: "empty_response", type: "retryhub_error", message: "上游返回空响应。", retryAfterMs: 0 } }
-    return response.ok ? { response } : { response, failure: failureFor(response, undefined, "") }
+    if (response.ok) return { response, failure: { status: 502, code: "empty_response", type: "retryhub_error", message: "上游返回空响应。", retryAfterMs: 0 } }
+    return { response, failure: failureFor(response, undefined, "") }
   }
   const reader = response.body.getReader()
   let released = false

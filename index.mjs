@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createPool } from "./pool.mjs"
 import { defaultInterval, defaultRules, upgradeRules } from "./retry.mjs"
-import { serve } from "./server.mjs"
+import { modelMappings, serve } from "./server.mjs"
 
 const baseURL = "https://retryhub.invalid/v1"
 const protocols = {
@@ -16,9 +17,13 @@ const encoder = new TextEncoder()
 const addr = process.env.MAGPIE_ADDR
 const gateway = `http://${addr}/v1`
 
-async function accounts(models, signal) {
+function localGateway() {
   if (!/^(?:127(?:\.\d{1,3}){3}|localhost|\[::1\]):\d+$/i.test(addr)) throw new Error("未找到本机 Magpie 网关地址。")
-  const response = await fetch(`${gateway}/magpie/accounts?models=${models}`, { signal, redirect: "error" })
+  return gateway
+}
+
+async function accounts(models, signal) {
+  const response = await fetch(`${localGateway()}/magpie/accounts?models=${models}`, { signal, redirect: "error" })
   if (!response.ok) throw new Error(`无法读取 Magpie 账号（HTTP ${response.status}）。`)
   const { data } = await response.json()
   return data.filter(account => account.on && !/^retryhub(?:-plugin)?$/i.test(account.provider) && account.models?.length)
@@ -50,40 +55,35 @@ function routesFor(config) {
   const routes = new Map()
   const groups = new Map()
   const reserved = new Set(config.providers.flatMap(provider => provider.models))
-  function add(provider, model, protocol) {
-    const group = JSON.stringify([provider.pool || null, provider.pool ? null : provider.id, model])
-    if (!groups.has(group)) {
-      let alias = model
-      if (routes.has(model)) {
-        alias = `${model}--${provider.id}`
-        while (reserved.has(alias) || routes.has(alias)) alias += "-"
+  const ordered = config.providers.toSorted((left, right) => Number(left.source === "magpie") - Number(right.source === "magpie"))
+  for (const provider of ordered) {
+    for (const model of provider.models) {
+      const group = JSON.stringify([provider.pool || null, provider.pool ? null : provider.id, model])
+      if (!groups.has(group)) {
+        let alias = model
+        if (routes.has(model)) {
+          alias = `${model}--${provider.id}`
+          while (reserved.has(alias) || routes.has(alias)) alias += "-"
+        }
+        const route = { alias, model, name: provider.pool || provider.name, providers: [] }
+        routes.set(alias, route)
+        groups.set(group, route)
       }
-      const route = { alias, model, protocol, name: provider.pool || provider.name, providers: [], protocols: new Set([protocol]) }
-      routes.set(alias, route)
-      groups.set(group, route)
-    }
-    const route = groups.get(group)
-    route.protocols.add(protocol)
-    if (route.protocols.size > 1) route.protocol = "auto"
-    if (provider.enabled && provider.keys.some(key => key.enabled) && !route.providers.includes(provider)) route.providers.push(provider)
-    return route
-  }
-  for (const provider of config.providers.filter(item => item.source !== "magpie")) {
-    for (const model of provider.models) {
-      add(provider, model, provider.protocol)
-      if (!provider.pool) continue
-      for (const managed of config.providers.filter(item => item.source === "magpie" && item.pool === provider.pool && item.models.includes(model))) add(managed, model, provider.protocol)
-    }
-  }
-  for (const provider of config.providers.filter(item => item.source === "magpie")) {
-    for (const model of provider.models) {
-      if (provider.pool && config.providers.some(item => item.source !== "magpie" && item.pool === provider.pool && item.protocol !== "auto" && item.models.includes(model))) continue
-      add(provider, model, provider.protocol)
+      if (provider.enabled && provider.keys.some(key => key.enabled)) groups.get(group).providers.push(provider)
     }
   }
   for (const [alias, route] of routes) {
-    if (!route.providers.length) routes.delete(alias)
+    if (!route.providers.length) {
+      routes.delete(alias)
+      continue
+    }
     route.providers.sort((left, right) => left.priority - right.priority)
+    const supported = new Set(route.providers.filter(provider => provider.source !== "magpie").map(provider => provider.protocol))
+    if (route.providers.some(provider => provider.source === "magpie")) {
+      for (const protocol of Object.keys(protocols)) supported.add(protocol)
+    }
+    route.protocols = [...supported]
+    route.protocol = route.protocols[0]
   }
   return routes
 }
@@ -91,14 +91,13 @@ function routesFor(config) {
 function modelEntry(route) {
   const provider = route.providers[0]
   const targets = provider.source === "magpie" ? provider.keys.filter(key => key.enabled).map(key => key.info) : []
-  const actualModel = provider.source === "magpie" ? route.model : provider.modelMap?.[route.model] ?? route.model
-  const reasoning = targets.length ? targets.every(info => info.reasoning) : /^(?:gpt-5|o[134](?:-|$)|claude-(?:sonnet|opus|haiku)-4|deepseek-reasoner)/i.test(actualModel)
+  const reasoning = targets.length ? targets.every(info => info.reasoning) : provider.modelMap[route.model].every(model => /^(?:gpt-5|o[134](?:-|$)|claude-(?:sonnet|opus|haiku)-4|deepseek-reasoner)/i.test(model))
   const manualEfforts = reasoning && route.protocol !== "messages" ? ["low", "medium", "high", "xhigh"] : []
   const efforts = targets.length ? targets[0].efforts.filter(level => targets.every(info => info.efforts.includes(level))) : manualEfforts
   return {
     id: route.alias, name: `${route.alias} · ${route.name}`,
-    api: { id: route.alias, url: baseURL, npm: protocols[route.protocol === "auto" ? "responses" : route.protocol].npm },
-    ...(route.protocol === "auto" && { also: [protocols.chat.npm, protocols.messages.npm, protocols.gemini.npm] }),
+    api: { id: route.alias, url: baseURL, npm: protocols[route.protocol].npm },
+    also: route.protocols.slice(1).map(protocol => protocols[protocol].npm),
     capabilities: { reasoning, toolcall: true, temperature: !reasoning, input: { text: true, ...(targets.length && { image: targets.every(info => info.image) }) }, output: { text: true } },
     ...(targets.length && { limit: {
       context: Math.min(...targets.map(info => info.context ?? 0)), output: Math.min(...targets.map(info => info.output ?? 0)),
@@ -154,6 +153,16 @@ export const RetryHubPlugin = async (input, options = {}) => {
   let config
   let routes = new Map()
   let getStored
+  let listed = "[]"
+  const gatewayTests = new Map()
+
+  function routeSignature() {
+    return JSON.stringify(Array.from(routes, ([alias, route]) => [alias, route.protocols]))
+  }
+
+  function routing() {
+    return { needsRefresh: listed !== routeSignature(), aliases: [...routes.keys()] }
+  }
 
   function install(next) {
     if (next.revision === config?.revision) return config
@@ -163,6 +172,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
       rules: legacy ? upgradeRules(next.rules) : next.rules,
       providers: next.providers.map(provider => ({
         ...provider, protocol: provider.source === "magpie" ? "auto" : provider.protocol,
+        ...(provider.source !== "magpie" && { modelMap: modelMappings(provider) }),
         retryInterval: provider.retryInterval ?? 0,
         ...(legacy && provider.rules && { rules: upgradeRules(provider.rules) }),
       })),
@@ -183,7 +193,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
     install(next)
   }
 
-  function send(provider, key, payload, protocol, model, headers, signal) {
+  function send(provider, key, payload, protocol, targetModel, headers, signal) {
     const upstream = new Headers({ "content-type": "application/json" })
     for (const field of ["accept", "user-agent", "openai-beta", "anthropic-beta", "anthropic-version", "idempotency-key"]) {
       if (headers.has(field)) upstream.set(field, headers.get(field))
@@ -197,7 +207,6 @@ export const RetryHubPlugin = async (input, options = {}) => {
     if (!managed && protocol === "messages") upstream.set("x-api-key", key.secret)
     if (!managed && protocol === "gemini") upstream.set("x-goog-api-key", key.secret)
     if (!managed && !["messages", "gemini"].includes(protocol)) upstream.set("authorization", `Bearer ${key.secret}`)
-    const targetModel = managed ? key.model : model
     const { model: alias, stream, ...content } = payload
     const geminiPath = `/models/${targetModel.split("/").map(encodeURIComponent).join("/")}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`
     const url = protocol === "gemini" ? (managed ? `http://${addr}/v1beta` : provider.baseUrl) + geminiPath : (managed ? gateway : provider.baseUrl) + protocols[protocol].path
@@ -207,29 +216,61 @@ export const RetryHubPlugin = async (input, options = {}) => {
     })
   }
 
-  async function probe(data) {
+  async function probeGateway(alias, signal) {
+    if (!routes.has(alias)) throw new Error("请选择已启用的调用名称。")
+    const url = `${localGateway()}/chat/completions`
+    const agent = `retryhubcheck${randomUUID().replaceAll("-", "")}`
+    const check = { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }
+    gatewayTests.set(agent, check)
+    try {
+      const response = await fetch(url, {
+        method: "POST", redirect: "error", signal: check.signal,
+        headers: { "content-type": "application/json", "user-agent": `${agent}/1.0`, "X-Magpie-Wait": "1" },
+        body: JSON.stringify({ model: `retryhub/${alias}`, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 32, stream: false }),
+      })
+      const result = await response.json().catch(() => null)
+      const task = check.task
+      if (!task) return { ok: false, attempts: 0, status: response.status, error: "请求未到达助手。请在 Magpie 获取模型并确认已开放该模型。" }
+      if (task.error) return { ok: false, ...task }
+      const ok = response.ok && Boolean(result?.choices?.[0]?.message?.content?.trim())
+      return { ...task, status: response.status, ok, error: ok ? "" : "网关未返回可见文本，请检查上游输出和模型设置。" }
+    } catch {
+      return { ok: false, attempts: check.task?.attempts ?? 0, error: check.signal.aborted ? "网关测试已停止或超过 15 秒。" : "无法连接本机 Magpie 网关。" }
+    } finally {
+      gatewayTests.delete(agent)
+    }
+  }
+
+  async function probe(data, signal) {
     const current = await read()
+    if (!current.enabled) return { ok: false, attempts: 0, error: "助手已停用，未发送测试。" }
+    if (data.gateway) return probeGateway(data.alias, signal)
     const provider = current.providers.find(item => item.id === data.providerId)
     const key = provider?.keys.find(item => item.id === data.keyId)
     if (!key) throw new Error("测试目标不存在，请刷新配置。")
     if (!provider.enabled || !key.enabled) return { ok: false, attempts: 0, error: "目标未启用，未发送测试。" }
     const protocol = provider.source === "magpie" ? "responses" : provider.protocol
-    const alias = provider.models[0]
-    const model = provider.source === "magpie" ? alias : provider.modelMap?.[alias] ?? alias
+    const alias = data.alias ?? provider.models[0]
+    if (!provider.models.includes(alias)) throw new Error("测试模型不存在，请刷新配置。")
+    const models = provider.source === "magpie" ? [key.model] : provider.modelMap[alias]
+    const model = data.targetModel ?? models[0]
+    if (!models.includes(model)) throw new Error("上游模型不在选定的映射中。")
     const payloads = {
       responses: { model, input: "Reply OK.", max_output_tokens: 32 },
       chat: { model, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 32 },
       messages: { model, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 32 },
       gemini: { contents: [{ role: "user", parts: [{ text: "Reply OK." }] }], generationConfig: { maxOutputTokens: 32 } },
     }
-    const result = await pool.run({ ...current, maxWait: 15 }, { alias, model, protocol, providers: [provider] }, payloads[protocol], new AbortController(),
-      (target, selected, signal) => send(target, selected, payloads[protocol], protocol, model, new Headers(), signal),
-      { test: true, keyId: key.id, client: "管理页单次测试", protocol, path: protocol === "gemini" ? "/models/{model}:generateContent" : protocols[protocol].path })
+    const controller = new AbortController()
+    signal.addEventListener("abort", () => controller.abort(), { once: true })
+    const result = await pool.run({ ...current, maxWait: 15 }, { alias, model: alias, protocol, providers: [provider] }, payloads[protocol], controller,
+      (target, selected, requestSignal, targetModel) => send(target, selected, payloads[protocol], protocol, targetModel, new Headers(), requestSignal),
+      { test: true, keyId: key.id, targetModel: model, client: "管理页单次测试", protocol, path: protocol === "gemini" ? "/models/{model}:generateContent" : protocols[protocol].path })
     const value = await result.json()
     return result.ok ? value : { ok: false, attempts: 0, error: value.error.message }
   }
 
-  if (input.magpie) serve(Number(options.port ?? 3478), read, save, pool, catalog, probe)
+  if (input.magpie) serve(Number(options.port ?? 3478), read, save, pool, catalog, probe, routing)
 
   async function dispatch(target, init = {}) {
     const url = new URL(target instanceof Request ? target.url : target, baseURL + "/")
@@ -239,16 +280,11 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const current = await read()
     const gemini = url.pathname.match(/\/models\/(.+):(generateContent|streamGenerateContent)$/)
     const protocol = gemini ? "gemini" : Object.keys(protocols).find(name => protocols[name].path && url.pathname.replace(/\/+$/, "").endsWith(protocols[name].path))
-    const route = routes.get(gemini ? decodeURIComponent(gemini[1]) : payload.model)
-    if (!route || !protocol || !route.providers.some(provider => provider.source === "magpie" || provider.protocol === protocol)) {
-      return Response.json({ error: { message: "模型或接口不匹配，请在 Magpie 刷新模型列表。" } }, { status: 400 })
-    }
+    const alias = gemini ? decodeURIComponent(gemini[1]) : payload.model
+    const route = routes.get(alias)
     if (gemini) payload.stream = gemini[2] === "streamGenerateContent"
     const headers = new Headers(init.headers ?? (target instanceof Request ? target.headers : undefined))
     const controller = new AbortController()
-    const signal = init.signal ?? (target instanceof Request ? target.signal : undefined)
-    if (signal?.aborted) throw signal.reason
-    signal?.addEventListener("abort", () => controller.abort(signal.reason), { once: true })
     function caller(value) {
       try {
         return decodeURIComponent(value ?? "")
@@ -259,12 +295,25 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const callerAgent = caller(headers.get("X-Magpie-Caller-Agent"))
     const callerName = caller(headers.get("X-Magpie-Caller-Name"))
     const userAgent = headers.get("user-agent") ?? ""
+    const agent = callerAgent.toLowerCase().split("/")[0]
+    const gatewayTest = gatewayTests.get(agent)
+    if (/^retryhubcheck[0-9a-f]{32}$/.test(agent) && (!gatewayTest || gatewayTest.task)) {
+      return Response.json({ error: { message: "网关测试已结束，不重复发送。" } }, { status: 400 })
+    }
+    for (const signal of [init.signal ?? (target instanceof Request ? target.signal : undefined), gatewayTest?.signal]) {
+      signal?.throwIfAborted()
+      signal?.addEventListener("abort", () => controller.abort(signal.reason), { once: true })
+    }
     const client = callerName || callerAgent || (userAgent && !/^magpie(?:[\/\s]|$)/i.test(userAgent) ? userAgent : "未知客户端")
-    const compatibleRoute = { ...route, providers: route.providers.filter(provider => provider.source === "magpie" || provider.protocol === protocol) }
-    const pending = pool.run(current, compatibleRoute, payload, controller,
-      (provider, key, requestSignal) => send(provider, key, payload, protocol, provider.source === "magpie" ? route.model : provider.modelMap?.[route.model] ?? route.model, headers, requestSignal),
-      { client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname + url.search })
-    return payload.stream ? withHeartbeat(pending, controller, protocol) : pending
+    const providers = route?.protocols.includes(protocol) ? route.providers.filter(provider => provider.source === "magpie" || provider.protocol === protocol) : []
+    const mismatch = providers.length ? "" : `${route ? `收到 ${protocol ?? "未知接口"}，此模型支持 ${route.protocols.join("、")}` : "调用名称不存在或未启用"}。请在 Magpie 提供商中为无限轮询重试助手重新获取模型。`
+    const compatibleRoute = { ...route, alias, providers }
+    const pending = pool.run(gatewayTest ? { ...current, maxWait: 0 } : current, compatibleRoute, payload, controller,
+      (provider, key, requestSignal, targetModel) => send(provider, key, payload, protocol, targetModel, headers, requestSignal),
+      { gatewayTest, mismatch, client: gatewayTest ? "管理页网关测试" : client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname + url.search })
+    const response = await (payload.stream ? withHeartbeat(pending, controller, protocol) : pending)
+    if (!response.ok) response.headers.set("X-Magpie-Provider", "retryhub")
+    return response
   }
 
   return {
@@ -301,6 +350,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
       id: "retryhub",
       async models(provider, { auth }) {
         install(auth?.metadata?.config ?? empty)
+        listed = routeSignature()
         return Object.fromEntries(Array.from(routes, ([alias, route]) => [alias, modelEntry(route)]))
       },
     },

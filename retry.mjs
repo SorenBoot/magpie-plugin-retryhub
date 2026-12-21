@@ -80,6 +80,9 @@ export function validateRules(rules) {
 
 function matches(entry, failure) {
   if (!entry.enabled) return false
+  if (entry.action === "pause" && entry.id.startsWith("quota-") && failure.status === 429
+    && /\b(?:tpm|rpm)\b|(?:tokens?|requests?) per minute/i.test(failure.message)
+    && defaultRules.some(rule => rule.id === entry.id && rule.field === entry.field && rule.value === entry.value)) return false
   if (entry.field === "network") return failure.status === 0
   if (entry.field === "contains") return failure.message.toLowerCase().includes(entry.value.toLowerCase())
   if (entry.field === "regex") return new RegExp(entry.value, "i").test(failure.message)

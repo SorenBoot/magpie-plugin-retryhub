@@ -12,7 +12,7 @@ function errorResponse(message, status = 503) {
 function holdResponse(response, controller, release) {
   if (!response.body) {
     release()
-    return response
+    return new Response(null, response)
   }
   const reader = response.body.getReader()
   const signal = controller.signal
@@ -51,6 +51,7 @@ function holdResponse(response, controller, release) {
 export function createPool(availableTargets) {
   const keys = new Map()
   const last = new Map()
+  const lastModel = new Map()
   const tasks = new Map()
   const history = []
   const waiting = new Set()
@@ -106,7 +107,6 @@ export function createPool(availableTargets) {
           continue
         }
         slot.active++
-        last.set(provider.id, key.id)
         return { provider, key, slot }
       }
     }
@@ -117,14 +117,32 @@ export function createPool(availableTargets) {
     if (!enabled || config.enabled === false) return errorResponse("无限轮询重试助手已停用，请在管理页启用后重新发送。", 400)
     const managedProviders = route.providers.filter(provider => provider.source === "magpie")
     const managed = managedProviders.length > 0
-    const origin = payload.previous_response_id && responses.get(payload.previous_response_id)
-    if (payload.previous_response_id && !origin && (managed || route.providers.flatMap(provider => provider.keys).filter(key => key.enabled).length > 1)) {
-      return errorResponse("未找到上一条响应对应的账号或 Key，请发送完整上下文重新开始。", 400)
+    const origin = responses.get(payload.previous_response_id)
+    const testing = Boolean(context.test || context.gatewayTest)
+    const task = { id: randomUUID(), model: route.alias ?? payload.model, client: context.client ?? "未知客户端", userAgent: context.userAgent ?? "", callerAgent: context.callerAgent ?? "", via: context.via ?? "", protocol: context.protocol ?? route.protocol, path: context.path ?? "", provider: "", key: "", targetModel: "", attempts: 0, startedAt: Date.now(), until: 0, state: "排队", status: 0, code: "", error: "", type: "", rule: "", waitReason: "", trace: [], test: testing }
+    if (context.gatewayTest) context.gatewayTest.task = task
+    if (!route.providers.length) {
+      task.status = 400
+      task.error = context.mismatch
+      record("模型或接口不匹配")
+      return errorResponse(task.error, 400)
     }
-    const task = { id: randomUUID(), model: route.alias ?? payload.model, client: context.client ?? "未知客户端", userAgent: context.userAgent ?? "", callerAgent: context.callerAgent ?? "", via: context.via ?? "", protocol: context.protocol ?? route.protocol, path: context.path ?? "", provider: "", key: "", targetModel: "", attempts: 0, startedAt: Date.now(), until: 0, state: "排队", status: 0, code: "", error: "", type: "", rule: "", waitReason: "", trace: [], test: context.test ?? false }
+    if (payload.previous_response_id) {
+      const compatible = origin ? origin.alias === route.alias && route.providers.some(provider =>
+        provider.keys.some(key => key.enabled && key.id === origin.keyId && (provider.source === "magpie"
+          ? key.model === origin.targetModel : provider.modelMap[route.model].includes(origin.targetModel))))
+        : !managed && route.providers.length === 1 && route.providers[0].keys.filter(key => key.enabled).length === 1 && route.providers[0].modelMap[route.model].length === 1
+      if (!compatible) {
+        task.status = 400
+        task.error = "未找到上一条响应对应的账号、Key 或模型，请发送完整上下文重新开始。"
+        record("续接失败")
+        return errorResponse(task.error, 400)
+      }
+    }
     tasks.set(task.id, { task, controller, route })
     const counts = new Map()
     const cursor = new Map()
+    const modelCursor = new Map()
     const deadline = config.maxWait ? task.startedAt + config.maxWait * 1000 : Infinity
     const timeout = new AbortController()
     const signal = config.maxWait ? AbortSignal.any([controller.signal, timeout.signal]) : controller.signal
@@ -135,7 +153,7 @@ export function createPool(availableTargets) {
       timer = setTimeout(expire, Math.min(remaining, 2147483647))
     }
     if (config.maxWait) expire()
-    let pinned = context.keyId ?? origin
+    let pinned = context.keyId ?? origin?.keyId
     let held
     function release() {
       if (!held) return
@@ -173,12 +191,12 @@ export function createPool(availableTargets) {
         signal.throwIfAborted()
         const choice = select(route.providers, pinned, available, cursor)
         if (!choice.key) {
-          if (context.test) {
+          if (testing) {
             task.error = choice.reason || (choice.busy ? "目标正在使用，未发送测试。" : "目标已暂停、停用或不可用，未发送测试。")
             task.until = Number.isFinite(choice.until) ? choice.until : 0
             record("测试未发送")
             finish()
-            return Response.json({ ...task, ok: false })
+            return context.test ? Response.json({ ...task, ok: false }) : errorResponse(task.error, 400)
           }
           if (!choice.busy && !Number.isFinite(choice.until)) {
             record("无可用目标")
@@ -193,17 +211,25 @@ export function createPool(availableTargets) {
         }
         const { provider, key } = choice
         held = choice.slot
-        const switched = task.keyId && task.keyId !== key.id
+        const models = provider.source === "magpie" ? [key.model] : provider.modelMap[route.model]
+        const modelId = `${provider.id}:${route.model}`
+        const after = modelCursor.get(provider.id) ?? (provider.rotation === "round-robin" ? lastModel.get(modelId) : undefined)
+        const targetModel = context.targetModel ?? origin?.targetModel ?? (pinned && task.targetModel ? task.targetModel : models[(models.indexOf(after) + 1) % models.length])
+        if (!testing) {
+          last.set(provider.id, key.id)
+          lastModel.set(modelId, targetModel)
+        }
+        const switched = task.keyId && (task.keyId !== key.id || task.targetModel !== targetModel)
         if (!task.keyId || switched) {
-          task.trace.push(`${provider.name} / ${key.label}`)
+          task.trace.push(`${provider.name} / ${key.label} / ${targetModel}`)
           if (task.trace.length > 20) task.trace.shift()
         }
-        Object.assign(task, { provider: provider.name, key: key.label, keyId: key.id, targetModel: managed ? key.model : provider.modelMap?.[route.model] ?? route.model, attempts: task.attempts + 1, state: "请求中", until: 0, waitReason: "", status: 0, code: "", type: "", error: "", rule: "" })
+        Object.assign(task, { provider: provider.name, key: key.label, keyId: key.id, targetModel, attempts: task.attempts + 1, state: "请求中", until: 0, waitReason: "", status: 0, code: "", type: "", error: "", rule: "" })
         if (switched) record("已切换目标")
-        const inspected = await send(provider, key, signal).then(response => inspectResponse(response, signal, id => {
-          responses.set(id, key.id)
-          if (responses.size > 4096) responses.delete(responses.keys().next().value)
-        }, context.test)).catch(error => {
+        let responseId
+        const inspected = await send(provider, key, signal, targetModel).then(response => inspectResponse(response, signal, id => {
+          responseId = id
+        }, testing)).catch(error => {
           signal.throwIfAborted()
           return { response: errorResponse("上游网络连接失败。", 502), failure: { status: 0, code: "network", type: "", message: error.message, retryAfterMs: 0 } }
         })
@@ -213,16 +239,26 @@ export function createPool(availableTargets) {
         task.code = detail(failure?.code)
         task.type = detail(failure?.type)
         task.error = detail(failure?.message)
-        if (context.test) {
+        if (context.test || (context.gatewayTest && failure)) {
           record(failure ? "测试失败" : "测试成功")
           finish()
           await response.body?.cancel()
-          return Response.json({ ...task, ok: !failure })
+          return context.test ? Response.json({ ...task, ok: !failure }) : errorResponse(task.error, 400)
         }
         if (!failure) {
+          if (responseId && !testing) {
+            responses.set(responseId, { keyId: key.id, targetModel, alias: route.alias })
+            if (responses.size > 4096) responses.delete(responses.keys().next().value)
+          }
           task.state = "接收中"
           record("已响应")
           return holdResponse(response, controller, finish)
+        }
+        if (failure.code === "empty_response") {
+          record("上游响应为空")
+          finish()
+          await response.body?.cancel()
+          return errorResponse(task.error, 502)
         }
         const rules = provider.rules ?? config.rules
         const retryInterval = provider.retryInterval || config.retryInterval
@@ -257,26 +293,38 @@ export function createPool(availableTargets) {
             }
           }
         }
-        pinned = decision.action === "retry" ? key.id : origin
-        if (decision.action === "rotate" || decision.action === "pause") cursor.set(provider.id, key.id)
+        pinned = decision.action === "retry" ? key.id : origin?.keyId
+        if (decision.action === "rotate" || decision.action === "pause") {
+          cursor.set(provider.id, key.id)
+          modelCursor.set(provider.id, targetModel)
+        }
         const exhausted = config.maxRetries && task.attempts > config.maxRetries
         const unavailable = decision.action === "pause" && (pinned || !route.providers.some(item => item.keys.some(peer => peer.enabled && !state(peer.id).paused && !state(peer.id).unavailable)))
         record(exhausted ? "达到重试上限" : actions[decision.action])
-        if (exhausted || unavailable || decision.action === "return") return holdResponse(response, controller, finish)
+        if (exhausted || unavailable || decision.action === "return") {
+          if (!response.ok) return holdResponse(response, controller, finish)
+          finish()
+          await response.body?.cancel()
+          return errorResponse(task.error, failure.status)
+        }
         release()
         await response.body?.cancel()
       }
     } catch (error) {
       finish()
       if (timeout.signal.aborted) {
+        task.status = 504
+        task.error = context.test ? "单目标测试超过 15 秒，已停止；没有重试。" : "已达到最长等待时间。"
         record("等待超时")
-        if (context.test) return Response.json({ ...task, ok: false, error: "单目标测试超过 15 秒，已停止；没有重试。" })
-        return errorResponse("已达到最长等待时间。", 504)
+        if (context.test) return Response.json({ ...task, ok: false })
+        return errorResponse(task.error, task.status)
       }
       if (signal.aborted) {
+        task.status = 499
+        task.error = testing ? "测试已停止。" : "请求已停止。"
         record("已停止")
-        if (context.test) return Response.json({ ...task, ok: false, error: "测试已停止。" })
-        return errorResponse("请求已停止。", 499)
+        if (context.test) return Response.json({ ...task, ok: false })
+        return errorResponse(task.error, task.status)
       }
       throw error
     } finally {
@@ -307,6 +355,8 @@ export function createPool(availableTargets) {
         const next = config.providers.find(item => item.id === provider.id)
         if (isDeepStrictEqual(next, provider)) continue
         changed.add(provider.id)
+        for (const model of Object.keys(provider.modelMap ?? {})) lastModel.delete(`${provider.id}:${model}`)
+        if (!next) last.delete(provider.id)
         for (const key of provider.keys) {
           const replacement = next?.keys.find(item => item.id === key.id)
           if (replacement && replacement.secret === key.secret && next.baseUrl === provider.baseUrl && replacement.pin === key.pin && replacement.model === key.model) continue
@@ -331,7 +381,7 @@ export function createPool(availableTargets) {
           slot.cooldownSource = cooldown.source
         }
       }
-      for (const [id, key] of responses) if (removed.has(key)) responses.delete(id)
+      for (const [id, origin] of responses) if (removed.has(origin.keyId)) responses.delete(id)
       for (const { controller, task, route } of tasks.values()) {
         if (task.state !== "接收中" && route.providers.some(provider => changed.has(provider.id))) controller.abort()
       }

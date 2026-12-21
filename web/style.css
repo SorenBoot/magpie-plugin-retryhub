@@ -70,6 +70,10 @@ input:not([type="checkbox"]), select, textarea {
 textarea { resize: vertical; }
 .mapping-list { display: grid; gap: 6px; margin: 6px 0; }
 .mapping-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 2fr) auto; gap: 6px; }
+#gateway { margin-bottom: var(--gap); }
+#discovery .actions, #gateway .actions { flex-wrap: wrap; }
+#model-picker-label, #gateway-alias { flex: 1 1 170px; max-width: 100%; }
+.test-model { width: 100%; }
 input[type="checkbox"] { width: 15px; height: 15px; margin: 0; }
 button, select, input[type="checkbox"], .check { cursor: pointer; }
 button {
@@ -194,6 +198,10 @@ label:not(.check) { display: grid; gap: 4px; min-width: 0; color: var(--secondar
   :root { --gap: 8px; --pad: 11px; }
   nav { width: 100%; }
   nav button { padding-inline: 5px; }
+  .mapping-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .mapping-row button { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+  .mapping-model { grid-column: 1; }
+  #discovery .actions, #providers > .bar .actions { max-width: 100%; flex-wrap: wrap; }
   .key-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
   .key-row .actions { justify-content: flex-end; }
   #account-list { grid-template-columns: minmax(0, 1fr); }

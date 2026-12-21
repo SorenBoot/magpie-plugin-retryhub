@@ -14,6 +14,13 @@ function nonnegative(value) {
   return value
 }
 
+export function modelMappings(provider) {
+  return Object.fromEntries(provider.models.map(alias => {
+    const targets = provider.modelMap ? provider.modelMap[alias] : alias
+    return [alias, Array.isArray(targets) ? targets : [targets]]
+  }))
+}
+
 async function configure(data, current, catalog) {
   const enabled = data.enabled ?? current.enabled
   if (typeof enabled !== "boolean") throw new Error("请选择助手启用状态。")
@@ -72,9 +79,15 @@ async function configure(data, current, catalog) {
       throw new Error("接口地址只支持 HTTP(S)，不能带账号、密码、查询参数或片段。")
     }
     const baseUrl = url.href.replace(/\/+$/, "")
-    const modelMap = Object.fromEntries(Object.entries(provider.modelMap ?? {}).map(([alias, model]) => [alias.trim(), model.trim()]))
-    const models = [...new Set(provider.models.map(model => model.trim()))]
-    if (!models.length || models.length !== provider.models.length || models.some(model => !/^[\w.-]+$/.test(model) || !modelMap[model] || /\s/.test(modelMap[model]))) throw new Error("请填写有效且不重复的模型映射，格式为调用名称对应一个上游模型 ID。")
+    const models = provider.models.map(alias => alias.trim())
+    if (!models.length || new Set(models).size !== models.length || models.some(alias => !/^[\w.-]+$/.test(alias))) throw new Error("请添加模型映射，调用名称只能使用字母、数字、点、横线或下划线。")
+    const modelMap = modelMappings({ models, modelMap: provider.modelMap })
+    for (const alias of models) {
+      const targets = modelMap[alias].map(model => typeof model === "string" ? model.trim() : "")
+      if (!targets.length || targets.some(model => !model || /\s/.test(model))) throw new Error(`请为 ${alias} 填写不含空格的上游模型 ID。`)
+      if (new Set(targets).size !== targets.length) throw new Error(`${alias} 下有重复的上游模型，请移除重复行。`)
+      modelMap[alias] = targets
+    }
     const saved = current.providers.find(item => item.id === id)
     if (!provider.keys.length) throw new Error("每个提供商至少需要一个 Key。")
     const secrets = new Set()
@@ -104,7 +117,7 @@ function masked(config) {
   }
 }
 
-export function serve(port, read, save, pool, catalog, probe) {
+export function serve(port, read, save, pool, catalog, probe, routing) {
   const token = randomUUID()
   const files = new Map([
     ["/", ["app.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
@@ -149,17 +162,22 @@ export function serve(port, read, save, pool, catalog, probe) {
       if (!config) return json(503, { error: "请先在 Magpie 的提供商列表中刷新模型，再重新打开本页。" })
       if (request.method === "GET" && path === "/api/config") return json(200, masked(config))
       if (request.method === "GET" && path === "/api/accounts") return json(200, await catalog())
-      if (request.method === "GET" && path === "/api/status") return json(200, pool.status(config))
+      if (request.method === "GET" && path === "/api/status") return json(200, { ...pool.status(config), ...routing() })
       const data = JSON.parse(Buffer.concat(parts).toString("utf8"))
       if (request.method === "POST" && path === "/api/discover") {
         if (typeof data.baseUrl !== "string" || typeof data.secret !== "string") return json(400, { error: "请填写接口地址和 API Key。" })
         const url = new URL(data.baseUrl)
         if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) return json(400, { error: "接口地址只支持 HTTP(S)，不能带账号、密码、查询参数或片段。" })
         const baseUrl = url.href.replace(/\/+$/, "")
-        const gemini = /\/v1beta$/.test(baseUrl)
+        const gemini = /\/v1beta$/.test(baseUrl) || data.protocol === "gemini"
+        const messages = !gemini && data.protocol === "messages"
+        const headers = {}
+        if (!gemini && !messages) headers.authorization = `Bearer ${data.secret}`
+        if (gemini) headers["x-goog-api-key"] = data.secret
+        if (messages) Object.assign(headers, { "x-api-key": data.secret, "anthropic-version": "2023-06-01" })
         const endpoint = `${baseUrl}/models`
         const response = await fetch(endpoint, {
-          headers: gemini ? { "x-goog-api-key": data.secret } : { authorization: `Bearer ${data.secret}` },
+          headers,
           signal: AbortSignal.timeout(12000), redirect: "error",
         })
         if (!response.ok) return json(200, { ok: false, error: `获取模型失败（HTTP ${response.status}）。请核对地址、Key 和服务商模型列表接口。` })
@@ -168,7 +186,7 @@ export function serve(port, read, save, pool, catalog, probe) {
           ? (body.models ?? []).map(model => model.name?.replace(/^models\//, "")).filter(Boolean)
           : (body.data ?? body.models ?? []).map(model => model.id ?? model.name).filter(Boolean)
         if (!models.length) return json(200, { ok: false, error: "接口可访问，但没有返回可选模型。" })
-        return json(200, { ok: true, protocol: gemini ? "gemini" : "openai-compatible", models: [...new Set(models)] })
+        return json(200, { ok: true, protocol: gemini ? "gemini" : messages ? "messages" : "openai-compatible", models: [...new Set(models)] })
       }
       if (request.method === "POST" && path === "/api/enabled") {
         if (saving) return json(409, { error: "正在保存配置，请稍后重试。" })
@@ -202,8 +220,10 @@ export function serve(port, read, save, pool, catalog, probe) {
         return json(200, { ok: true })
       }
       if (request.method === "POST" && path === "/api/test") {
-        if (typeof data.providerId !== "string" || typeof data.keyId !== "string") return json(400, { error: "请选择测试目标。" })
-        return json(200, await probe(data))
+        if (!data.gateway && (typeof data.providerId !== "string" || typeof data.keyId !== "string")) return json(400, { error: "请选择测试目标。" })
+        const controller = new AbortController()
+        response.once("close", () => { if (!response.writableEnded) controller.abort() })
+        return json(200, await probe(data, controller.signal))
       }
       return json(404, { error: "未知操作。" })
     } catch (error) {
