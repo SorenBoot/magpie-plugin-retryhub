@@ -51,18 +51,20 @@ function routesFor(config) {
   const groups = new Map()
   const reserved = new Set(config.providers.flatMap(provider => provider.models))
   function add(provider, model, protocol) {
-    const group = JSON.stringify([provider.pool || null, provider.pool ? null : provider.id, protocol, model])
+    const group = JSON.stringify([provider.pool || null, provider.pool ? null : provider.id, model])
     if (!groups.has(group)) {
       let alias = model
       if (routes.has(model)) {
         alias = `${model}--${provider.id}`
         while (reserved.has(alias) || routes.has(alias)) alias += "-"
       }
-      const route = { alias, model, protocol, name: provider.pool || provider.name, providers: [] }
+      const route = { alias, model, protocol, name: provider.pool || provider.name, providers: [], protocols: new Set([protocol]) }
       routes.set(alias, route)
       groups.set(group, route)
     }
     const route = groups.get(group)
+    route.protocols.add(protocol)
+    if (route.protocols.size > 1) route.protocol = "auto"
     if (provider.enabled && provider.keys.some(key => key.enabled) && !route.providers.includes(provider)) route.providers.push(provider)
     return route
   }
@@ -238,7 +240,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const gemini = url.pathname.match(/\/models\/(.+):(generateContent|streamGenerateContent)$/)
     const protocol = gemini ? "gemini" : Object.keys(protocols).find(name => protocols[name].path && url.pathname.replace(/\/+$/, "").endsWith(protocols[name].path))
     const route = routes.get(gemini ? decodeURIComponent(gemini[1]) : payload.model)
-    if (!route || !protocol || (route.protocol !== "auto" && route.protocol !== protocol)) {
+    if (!route || !protocol || !route.providers.some(provider => provider.source === "magpie" || provider.protocol === protocol)) {
       return Response.json({ error: { message: "模型或接口不匹配，请在 Magpie 刷新模型列表。" } }, { status: 400 })
     }
     if (gemini) payload.stream = gemini[2] === "streamGenerateContent"
@@ -258,7 +260,8 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const callerName = caller(headers.get("X-Magpie-Caller-Name"))
     const userAgent = headers.get("user-agent") ?? ""
     const client = callerName || callerAgent || (userAgent && !/^magpie(?:[\/\s]|$)/i.test(userAgent) ? userAgent : "未知客户端")
-    const pending = pool.run(current, route, payload, controller,
+    const compatibleRoute = { ...route, providers: route.providers.filter(provider => provider.source === "magpie" || provider.protocol === protocol) }
+    const pending = pool.run(current, compatibleRoute, payload, controller,
       (provider, key, requestSignal) => send(provider, key, payload, protocol, provider.source === "magpie" ? route.model : provider.modelMap?.[route.model] ?? route.model, headers, requestSignal),
       { client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname + url.search })
     return payload.stream ? withHeartbeat(pending, controller, protocol) : pending

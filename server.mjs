@@ -21,7 +21,7 @@ async function configure(data, current, catalog) {
     throw new Error("默认重试间隔至少为 1 秒，请填写整数。")
   }
   const used = new Set()
-  const aliases = new Set(data.providers.filter(provider => provider.source === "magpie").flatMap(provider => provider.models.map(model => model.trim())))
+  const aliases = new Set()
   const existing = new Map(current.providers.filter(provider => provider.source === "magpie").flatMap(provider => provider.keys.map(key => [key.id, key])))
   const needsLookup = data.providers.some(provider => provider.source === "magpie" && provider.keys.some(key => {
     const old = existing.get(key.id)
@@ -46,8 +46,9 @@ async function configure(data, current, catalog) {
     }
     if (provider.source === "magpie") {
       const alias = provider.models[0].trim()
-      if (!/^[\w.-]+$/.test(alias) || aliases.has(alias)) throw new Error("模型别名只能使用字母、数字、点、横线或下划线，不能重复。")
-      aliases.add(alias)
+      const groupAlias = `${provider.pool?.trim() || provider.name.trim()}\0${alias}`
+      if (!/^[\w.-]+$/.test(alias) || aliases.has(groupAlias)) throw new Error("模型别名只能使用字母、数字、点、横线或下划线，且同一轮询组内不能重复。")
+      aliases.add(groupAlias)
       if (!provider.keys.length) throw new Error("请至少选择一个 Magpie 账号或 Key。")
       const selected = new Set()
       const keys = provider.keys.map(key => {

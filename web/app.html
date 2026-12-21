@@ -83,7 +83,7 @@
       </select></label>
       <p id="protocol-note" class="note wide" hidden>协议由 Magpie 自动处理，无需选择。</p>
       <label class="wide">接口地址<input type="url" id="base-url" required spellcheck="false" placeholder="https://api.example.com/v1"><span id="url-note" class="muted" hidden>修改接口地址后，需要重新填写全部 Key。</span></label>
-      <label class="wide" id="models-label">模型映射<textarea id="model-map" required rows="2" spellcheck="false" placeholder="d1 = deepseek-flash"></textarea><span class="muted">左边是你请求时使用的名称，右边是上游真实模型 ID；每行一个。</span></label>
+      <div class="wide" id="models-label"><span>模型映射</span><div id="model-map" class="mapping-list"></div><button type="button" id="add-mapping">添加映射</button><span class="muted">同一轮询组内，不同提供商可以使用相同调用名称。</span></div>
       <textarea id="models" hidden></textarea>
       <div id="discovery" class="wide">
         <div class="actions"><button type="button" id="discover">获取模型并检测协议</button><label id="model-picker-label" hidden>选择模型<select id="model-picker"></select></label><button type="button" id="add-model" hidden>加入模型</button></div>

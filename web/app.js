@@ -263,8 +263,8 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       enabled: byId('enabled').checked,
       ...(managed ? { source: 'magpie', models: [byId('alias').value.trim()], pool: byId('name').value.trim() } : {
         baseUrl: byId('base-url').value.trim(),
-        modelMap: Object.fromEntries(byId('model-map').value.split(/\r?\n/).map(line => line.split('=').map(value => value.trim())).filter(pair => pair.length === 2 && pair[0] && pair[1])),
-        models: byId('model-map').value.split(/\r?\n/).map(line => line.split('=')[0].trim()).filter(Boolean),
+        modelMap: Object.fromEntries(Array.from(byId('model-map').children, row => [row.querySelector('.mapping-alias').value.trim(), row.querySelector('.mapping-model').value.trim()]).filter(pair => pair[0] && pair[1])),
+        models: Array.from(byId('model-map').children, row => row.querySelector('.mapping-alias').value.trim()).filter(Boolean),
         pool: byId('pool').value.trim(), priority: byId('priority').valueAsNumber,
       }),
     }
@@ -273,7 +273,7 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   byId('enabled').checked = current.enabled
   byId('base-url').value = current.baseUrl || ''
   byId('models').value = current.models.join(', ')
-  byId('model-map').value = current.models.map(alias => `${alias} = ${current.modelMap?.[alias] ?? alias}`).join('\n')
+  byId('model-map').replaceChildren(...current.models.map(alias => mappingRow(alias, current.modelMap?.[alias] ?? alias)))
   byId('pool-options').replaceChildren(...Array.from(new Set(config.providers.map(item => item.pool || (item.source === 'magpie' ? item.name : '')).filter(Boolean)), pool => new Option(pool, pool)))
   byId('group-interval').placeholder = `跟随全局（${config.retryInterval} 秒）`
   byId('group-interval').value = current.retryInterval || ''
@@ -311,6 +311,10 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   }
   if (!provider) addKey()
   byId('add-key').onclick = () => addKey().focus()
+  byId('add-mapping').onclick = event => {
+    event.preventDefault()
+    mappingRow('', '').querySelector('.mapping-alias').focus()
+  }
   byId('batch').onclick = () => {
     byId('batch-area').hidden = !byId('batch-area').hidden
     if (byId('batch-area').hidden) byId('batch-input').value = ''
@@ -344,10 +348,29 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   }
   byId('add-model').onclick = () => {
     const model = byId('model-picker').value
-    const mappings = byId('model-map').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-    if (!mappings.some(line => line.split('=')[0].trim() === model)) mappings.push(`${model} = ${model}`)
-    byId('model-map').value = mappings.join('\n')
+    if (!Array.from(byId('model-map').children).some(row => row.querySelector('.mapping-model').value.trim() === model)) mappingRow(model, model)
   }
+}
+
+function mappingRow(alias, model) {
+  const row = element('div', 'mapping-row')
+  const aliasInput = document.createElement('input')
+  aliasInput.className = 'mapping-alias'
+  aliasInput.placeholder = '调用名称，例如 d1'
+  aliasInput.value = alias
+  aliasInput.required = true
+  const modelInput = document.createElement('input')
+  modelInput.className = 'mapping-model'
+  modelInput.placeholder = '上游模型 ID，例如 deepseek-flash'
+  modelInput.value = model
+  modelInput.required = true
+  const remove = button('移除', event => {
+    event.preventDefault()
+    row.remove()
+  })
+  row.append(aliasInput, modelInput, remove)
+  byId('model-map').append(row)
+  return row
 }
 
 function providerPanel(provider) {

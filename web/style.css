@@ -68,6 +68,8 @@ input:not([type="checkbox"]), select, textarea {
   color: var(--fg);
 }
 textarea { resize: vertical; }
+.mapping-list { display: grid; gap: 6px; margin: 6px 0; }
+.mapping-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 2fr) auto; gap: 6px; }
 input[type="checkbox"] { width: 15px; height: 15px; margin: 0; }
 button, select, input[type="checkbox"], .check { cursor: pointer; }
 button {
