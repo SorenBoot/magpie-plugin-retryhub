@@ -41,6 +41,12 @@ function renderOverview(data) {
     ['上游调用', totals.calls], ['重试次数', totals.retries], ['429 限流', totals.limited, 'waiting'],
     ['重试后成功', totals.rescued], ['重试挽救率', percent(totals.rescued, totals.rescued + totals.failed)],
   ])
+  const usage = data.usage
+  metrics('token-counts', [
+    ['总 Token', usage.total ?? '—'], ['输入 Token', usage.input ?? '—'], ['输出 Token', usage.output ?? '—'],
+    ['缓存命中 Token', usage.cached ?? '—'], ['用量上报率', percent(usage.reported, usage.calls)],
+  ])
+  byId('token-counts').lastElementChild.title = `启用统计后，${usage.calls} 次上游调用中有 ${usage.reported} 次返回了用量。`
   const first = percent(totals.success - totals.rescued, settled)
   byId('retry-rates').textContent = settled
     ? `首次成功率 ${first}，重试使成功率提升 ${(totals.rescued * 100 / settled).toFixed(1)} 个百分点。`

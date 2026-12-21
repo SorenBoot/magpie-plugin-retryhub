@@ -161,6 +161,8 @@ nav button[aria-pressed="true"] {
 .metrics + .metrics, #retry-rates { border-top: 1px solid var(--separator); }
 .metric strong { display: block; margin-top: 3px; font-size: 20px; line-height: 1.3; }
 #client-counts .metric:first-child strong { color: var(--accent); }
+#token-counts .metric { container-type: inline-size; }
+#token-counts strong { font-size: clamp(13px, 15cqi, 20px); }
 #retry-rates { padding: var(--gap) var(--pad); color: var(--secondary); font-size: var(--small); }
 #trends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
 #trends .chart { padding: var(--pad); margin: 0; }

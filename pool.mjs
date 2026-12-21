@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { decide } from "./retry.mjs"
-import { inspectResponse, trackStream } from "./stream.mjs"
+import { createUsage, inspectResponse } from "./stream.mjs"
 import { createRecords } from "./records.mjs"
 
 const actions = { retry: "等待后重试原目标", rotate: "冷却，待尝试下一目标", pause: "已暂停当前目标", return: "返回错误" }
@@ -170,11 +170,12 @@ export function createPool(availableTargets, directory) {
     }
     function record(action, outcome, final = false) {
       const time = Date.now()
+      const { usage, ...details } = attempt ?? {}
       const event = attempt ? {
-        ...attempt, action, outcome, time, elapsed: time - attempt.startedAt, status: task.status, code: task.code,
+        ...details, action, outcome, time, elapsed: time - attempt.startedAt, status: task.status, code: task.code,
         error: task.error, type: task.type, rule: task.rule, waitReason: task.waitReason,
       } : { time, action, error: task.error }
-      records.record(task, event, final ? outcome : undefined)
+      records.record(task, event, final ? outcome : undefined, usage?.totals())
       attempt = undefined
     }
     function finish(action, outcome) {
@@ -254,13 +255,13 @@ export function createPool(availableTargets, directory) {
         })
         const managedName = provider.source === "magpie" ? task.targetModel.split("/")[0] : ""
         attempt = {
-          startedAt: Date.now(), number: task.attempts, providerId: managedName ? `magpie:${managedName}` : provider.id,
+          usage: createUsage(), startedAt: Date.now(), number: task.attempts, providerId: managedName ? `magpie:${managedName}` : provider.id,
           provider: managedName || task.provider, key: task.key, targetModel: task.targetModel, switched: Boolean(switched),
         }
         let responseId
         const inspected = await send(provider, key, signal, targetModel).then(response => inspectResponse(response, signal, id => {
           responseId = id
-        }, testing)).catch(error => {
+        }, testing, attempt.usage)).catch(error => {
           signal.throwIfAborted()
           return { response: errorResponse("上游网络连接失败。", 502), failure: { status: 0, code: "network", type: "", message: error.message, retryAfterMs: 0 } }
         })
@@ -291,7 +292,7 @@ export function createPool(availableTargets, directory) {
               if (responses.size > 4096) responses.delete(responses.keys().next().value)
             }
             finish("响应完成", "success")
-          }, inspected.events ? trackStream(response) : undefined)
+          }, inspected.tracker)
         }
         if (failure.code === "empty_response") {
           finish("上游响应为空", "failed")

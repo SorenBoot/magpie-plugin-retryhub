@@ -1,4 +1,5 @@
 const prefixLimit = 64 * 1024
+const usageLimit = 4 * 1024 * 1024
 const responseEvents = ["response.created", "response.in_progress", "response.completed"]
 
 function delay(value, unit = "seconds") {
@@ -62,6 +63,40 @@ function parse(text) {
   }
 }
 
+function sumTokens(...values) {
+  const reported = values.filter(value => value != null)
+  return reported.length ? reported.reduce((sum, value) => sum + value, 0) : null
+}
+
+export function createUsage() {
+  const counts = {}
+  return {
+    read(payload) {
+      const usage = payload?.usageMetadata ?? payload?.usage ?? payload?.response?.usage ?? payload?.message?.usage
+      if (!usage) return
+      const fields = {
+        prompt: usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount,
+        completion: usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount,
+        total: usage.total_tokens ?? usage.totalTokenCount,
+        cached: usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens
+          ?? usage.prompt_cache_hit_tokens ?? usage.cachedContentTokenCount,
+        cacheRead: usage.cache_read_input_tokens,
+        cacheWrite: usage.cache_creation_input_tokens,
+        thoughts: usage.thoughtsTokenCount,
+        toolInput: usage.toolUsePromptTokenCount,
+      }
+      for (const [name, value] of Object.entries(fields)) {
+        if (Number.isSafeInteger(value) && value >= 0) counts[name] = value
+      }
+    },
+    totals() {
+      const input = sumTokens(counts.prompt, counts.cacheRead, counts.cacheWrite, counts.toolInput)
+      const output = sumTokens(counts.completion, counts.thoughts)
+      return { total: counts.total ?? sumTokens(input, output), input, output, cached: counts.cached ?? counts.cacheRead ?? null }
+    },
+  }
+}
+
 function hasOutput(payload) {
   if (payload?.type === "response.output_item.added" && /_call$/.test(payload.item?.type)) return true
   if (payload?.type === "content_block_start" && (payload.content_block?.type === "tool_use" || payload.content_block?.text)) return true
@@ -106,7 +141,7 @@ function eventData(frame) {
   return { event, data }
 }
 
-export function trackStream(response) {
+export function trackStream(response, usage = createUsage()) {
   const decoder = new TextDecoder()
   let pending = ""
   let complete = false
@@ -118,6 +153,7 @@ export function trackStream(response) {
       return
     }
     const payload = parse(data)
+    usage.read(payload)
     const type = payload?.type ?? event
     if (isFailure(payload, event)) {
       failure = failureFor(response, payload, "")
@@ -129,9 +165,11 @@ export function trackStream(response) {
   }
   return {
     write(chunk) {
-      pending += decoder.decode(chunk, { stream: true })
+      const text = decoder.decode(chunk, { stream: true })
+      pending += text
+      if (!text.includes("\n") && pending.length <= usageLimit) return
       const frames = pending.split(/\r?\n\r?\n/)
-      pending = frames.pop().slice(-prefixLimit)
+      pending = frames.pop().slice(-usageLimit)
       for (const frame of frames) inspect(frame)
     },
     end() {
@@ -142,7 +180,21 @@ export function trackStream(response) {
   }
 }
 
-async function inspectPrefix(response, reader, signal, remember, chunks, requireOutput) {
+function trackJson(usage) {
+  const chunks = []
+  let bytes = 0
+  return {
+    write(chunk) {
+      bytes += chunk.byteLength
+      if (bytes <= usageLimit) chunks.push(chunk)
+    },
+    end() {
+      if (bytes <= usageLimit) usage.read(parse(Buffer.concat(chunks).toString("utf8")))
+    },
+  }
+}
+
+async function inspectPrefix(response, reader, signal, remember, chunks, requireOutput, usage) {
   const decoder = new TextDecoder()
   let events = /text\/event-stream/i.test(response.headers.get("content-type"))
   let text = ""
@@ -163,6 +215,7 @@ async function inspectPrefix(response, reader, signal, remember, chunks, require
       if (!done && !decoded.trimEnd().endsWith("}")) continue
       const payload = parse(text)
       if (!done && payload === undefined) continue
+      usage.read(payload)
       const result = inspectFrame(response, payload, text, undefined, remember)
       if (result) return { finished: done, result }
       break
@@ -175,19 +228,23 @@ async function inspectPrefix(response, reader, signal, remember, chunks, require
       text = text.slice(boundary.index + boundary[0].length)
       if (!event && !data) continue
       if (data.trim() === "[DONE]") break prefix
-      const result = inspectFrame(response, parse(data), data, event, remember)
+      const payload = parse(data)
+      usage.read(payload)
+      const result = inspectFrame(response, payload, data, event, remember)
       if (result) return { finished: done, result: { ...result, events: true } }
     }
     if (done) break
   }
-  if (response.ok && !requireOutput && bytes >= prefixLimit) return { finished, result: { events } }
+  if (response.ok && !requireOutput && bytes >= prefixLimit) {
+    return { finished, result: events ? { events } : { tracker: trackJson(usage) } }
+  }
   const failure = !response.ok ? failureFor(response, undefined, text) : {
     status: 502, code: "empty_response", type: "retryhub_error", message: "上游未返回可识别的模型输出。", retryAfterMs: 0,
   }
   return { finished, result: { failure } }
 }
 
-export async function inspectResponse(response, signal, onResponseId, requireOutput = false) {
+export async function inspectResponse(response, signal, onResponseId, requireOutput = false, usage = createUsage()) {
   if (!response.body) {
     signal?.throwIfAborted()
     if (response.ok) return { response, failure: { status: 502, code: "empty_response", type: "retryhub_error", message: "上游返回空响应。", retryAfterMs: 0 } }
@@ -220,8 +277,9 @@ export async function inspectResponse(response, signal, onResponseId, requireOut
   const chunks = []
   try {
     signal?.throwIfAborted()
-    const { finished, result } = await inspectPrefix(response, reader, signal, remember, chunks, requireOutput)
+    const { finished, result } = await inspectPrefix(response, reader, signal, remember, chunks, requireOutput, usage)
     signal?.throwIfAborted()
+    if (result.events && !result.failure) result.tracker = trackStream(response, usage)
     const body = new ReadableStream({
       start(streamController) {
         controller = streamController

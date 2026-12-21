@@ -43,9 +43,10 @@
       <div class="panel">
         <div class="metrics" id="client-counts"></div>
         <div class="metrics" id="call-counts"></div>
+        <div class="metrics" id="token-counts"></div>
         <div id="retry-rates"></div>
       </div>
-      <p class="note">按本地时间统计已结束的请求和上游调用，不含管理页测试。取消不计入成功率。</p>
+      <p class="note">按本地时间统计已结束的请求和上游调用，不含管理页测试。取消不计入成功率。Token 只统计上游已上报的用量。</p>
       <div id="trends">
         <div class="panel chart" id="requests-chart"></div>
         <div class="panel chart" id="retries-chart"></div>

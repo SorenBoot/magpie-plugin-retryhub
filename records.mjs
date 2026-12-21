@@ -47,6 +47,9 @@ function openRecords(db, directory, active, storageError = "") {
     CREATE INDEX IF NOT EXISTS timeline ON events(request,seq);
     CREATE INDEX IF NOT EXISTS expired ON events(time);
     CREATE TABLE IF NOT EXISTS totals (hour TEXT PRIMARY KEY, success INTEGER, failed INTEGER, cancelled INTEGER, rescued INTEGER);
+    CREATE TABLE IF NOT EXISTS token_usage (
+      hour TEXT PRIMARY KEY, calls INTEGER, reported INTEGER, total INTEGER, input INTEGER, output INTEGER, cached INTEGER
+    );
     CREATE TABLE IF NOT EXISTS targets (
       hour TEXT, providerId TEXT, provider TEXT, keyId TEXT, label TEXT, model TEXT, alias TEXT,
       calls INTEGER, success INTEGER, limited INTEGER, cancelled INTEGER, elapsed INTEGER, retries INTEGER,
@@ -62,6 +65,12 @@ function openRecords(db, directory, active, storageError = "") {
     provider=excluded.provider, label=excluded.label, calls=calls+1, success=success+excluded.success,
     limited=limited+excluded.limited, cancelled=cancelled+excluded.cancelled,
     elapsed=elapsed+excluded.elapsed, retries=retries+excluded.retries`)
+  const addUsage = db.prepare(`INSERT INTO token_usage VALUES(?,1,?,?,?,?,?) ON CONFLICT DO UPDATE SET
+    calls=calls+1, reported=reported+excluded.reported,
+    total=coalesce(total+excluded.total, total, excluded.total),
+    input=coalesce(input+excluded.input, input, excluded.input),
+    output=coalesce(output+excluded.output, output, excluded.output),
+    cached=coalesce(cached+excluded.cached, cached, excluded.cached)`)
   const settings = db.prepare("SELECT details,stats FROM retention WHERE id=1")
   let lastDay
   let revision = 0
@@ -78,6 +87,7 @@ function openRecords(db, directory, active, storageError = "") {
       AND NOT EXISTS (SELECT 1 FROM requests WHERE id=events.request)`).run(cutoff, JSON.stringify([...active.keys()]))
     db.prepare("DELETE FROM totals WHERE hour < ?").run(oldest)
     db.prepare("DELETE FROM targets WHERE hour < ?").run(oldest)
+    db.prepare("DELETE FROM token_usage WHERE hour < ?").run(oldest)
     lastDay = today
     revision++
   }
@@ -122,7 +132,10 @@ function openRecords(db, directory, active, storageError = "") {
     const targets = db.prepare(`SELECT providerId, provider, keyId, label, model, alias,
       sum(calls) calls, sum(success) success, sum(limited) limited, sum(cancelled) cancelled, sum(elapsed) elapsed
       FROM targets WHERE hour>=? AND hour<? GROUP BY providerId,provider,keyId,label,model,alias`).all(from, to)
-    return { totals, trend, targets }
+    const usage = db.prepare(`SELECT coalesce(sum(calls),0) calls, coalesce(sum(reported),0) reported,
+      sum(total) total, sum(input) input, sum(output) output, sum(cached) cached
+      FROM token_usage WHERE hour>=? AND hour<?`).get(from, to)
+    return { totals, trend, targets, usage }
   }
 
   function history(page, filter) {
@@ -166,7 +179,7 @@ function openRecords(db, directory, active, storageError = "") {
       const rows = db.prepare("SELECT seq,data FROM events WHERE request=? AND seq>? ORDER BY seq LIMIT 101").all(id, after)
       return { items: rows.slice(0, 100).map(row => JSON.parse(row.data)), next: rows.length > 100 ? rows[99].seq : 0 }
     },
-    record(task, event, result) {
+    record(task, event, result, usage) {
       const time = Date.now()
       try {
         purge(time)
@@ -174,8 +187,10 @@ function openRecords(db, directory, active, storageError = "") {
           addEvent.run(task.id, time, JSON.stringify(event))
           if (event.outcome && !task.test) {
             const cancelled = event.outcome === "cancelled"
-            addCall.run(hour(time), event.providerId, event.provider, task.keyId, task.key, task.targetModel, task.model,
+            const bucket = hour(time)
+            addCall.run(bucket, event.providerId, event.provider, task.keyId, task.key, task.targetModel, task.model,
               Number(event.outcome === "success"), Number(event.status === 429), Number(cancelled), cancelled ? 0 : event.elapsed, Number(task.attempts > 1))
+            if (usage) addUsage.run(bucket, Number(usage.total !== null || usage.cached !== null), usage.total, usage.input, usage.output, usage.cached)
           }
           if (!result) return
           const action = { success: "成功", failed: "失败", cancelled: "已取消" }[result]
@@ -198,7 +213,7 @@ function openRecords(db, directory, active, storageError = "") {
       if (!["details", "all"].includes(scope)) throw new Error("请选择要清空的数据。")
       transaction(() => {
         db.exec("DELETE FROM events; DELETE FROM requests;")
-        if (scope === "all") db.exec("DELETE FROM targets; DELETE FROM totals;")
+        if (scope === "all") db.exec("DELETE FROM targets; DELETE FROM totals; DELETE FROM token_usage;")
       })
       error = ""
     },
