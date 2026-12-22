@@ -58,10 +58,16 @@ function renderTokenUsage(usage) {
     row.replaceChildren(element('span', 'wide muted', '当前服务未返回 Token 统计。请重启 Magpie 后重新打开插件页。'))
     return
   }
+  const counts = [
+    ['总 Token', usage.total], ['输入 Token', usage.input], ['输出 Token', usage.output], ['缓存命中 Token', usage.cached],
+  ]
   metrics('token-counts', [
-    ['总 Token', usage.total ?? '—'], ['输入 Token', usage.input ?? '—'], ['输出 Token', usage.output ?? '—'],
-    ['缓存命中 Token', usage.cached ?? '—'], ['用量上报率', percent(usage.reported, usage.calls)],
+    ...counts.map(([label, count]) => [label, count?.toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 2 }) ?? '—']),
+    ['用量上报率', percent(usage.reported, usage.calls)],
   ])
+  counts.forEach(([, count], index) => {
+    row.children[index].title = `${count?.toLocaleString('zh-CN') ?? '—'} Token`
+  })
   row.lastElementChild.title = `启用统计后，${usage.calls} 次上游调用中有 ${usage.reported} 次返回了用量。`
 }
 

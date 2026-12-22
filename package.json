@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-retryhub",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "无限轮询重试助手：聚合 Magpie 账号和 Key，按错误码轮换、等待和重试。",
   "type": "module",
   "main": "./index.mjs",
