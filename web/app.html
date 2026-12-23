@@ -31,10 +31,19 @@
     <section id="overview" hidden>
       <header class="bar">
         <h1>请求统计</h1>
-        <select id="range" aria-label="统计时间范围">
-          <option value="today">今天</option><option value="yesterday">昨天</option>
-          <option value="week">近 7 天</option><option value="month">近 30 天</option>
-        </select>
+        <div class="range-picker">
+          <select id="range" aria-label="统计时间范围">
+            <option value="today">今天</option><option value="yesterday">昨天</option>
+            <option value="24h">近 24 小时</option><option value="week">近 7 天</option>
+            <option value="month">近 30 天</option><option value="last-month">上个月</option>
+            <option value="year">今年</option><option value="custom">自定义</option>
+          </select>
+          <div id="custom-range" class="range-custom" hidden>
+            <label>从 <input id="range-from" type="date" aria-label="开始日期"></label>
+            <span>至</span>
+            <label> <input id="range-to" type="date" aria-label="结束日期"></label>
+          </div>
+        </div>
       </header>
       <div class="panel" id="get-started" hidden>
         <p>添加提供商或轮询组后，即可通过 Magpie 调用模型。</p>

@@ -169,7 +169,7 @@ export function serve(port, read, save, pool, catalog, probe, routing) {
       const data = JSON.parse(Buffer.concat(parts).toString("utf8"))
       if (request.method === "POST") {
         const records = pool.records
-        if (path === "/api/overview") return json(200, records.overview(data.range))
+        if (path === "/api/overview") return json(200, records.overview(data))
         if (path === "/api/history") return json(200, records.history(data.page, data.filter))
         if (path === "/api/events") return json(200, records.events(data.id, data.after))
         if (path === "/api/export") return json(200, await records.exportCsv())

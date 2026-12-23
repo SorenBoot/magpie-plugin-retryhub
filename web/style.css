@@ -115,6 +115,9 @@ nav button[aria-pressed="true"] {
 .power-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); margin-top: var(--gap); }
 #power-note { margin-bottom: 0; }
 .bar { justify-content: space-between; flex-wrap: wrap; margin: 18px 0 var(--gap); }
+.range-picker, .range-custom { display: flex; align-items: center; gap: 6px; }
+.range-picker { flex-wrap: wrap; justify-content: flex-end; }
+.range-custom input { width: 132px; }
 .actions { gap: 6px; flex-shrink: 0; }
 .actions .check + .check { margin-left: var(--gap); }
 #loading, #error, #offline, #save-error, #records-error, #report-error { padding: var(--gap) var(--pad); margin-top: var(--gap); border-radius: 7px; }
@@ -245,6 +248,10 @@ label:not(.check) { display: grid; gap: 4px; min-width: 0; color: var(--secondar
   nav button { padding-inline: 5px; }
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .metric strong { font-size: 18px; }
+  .range-picker { width: 100%; justify-content: stretch; }
+  .range-picker > select { flex: 1; }
+  .range-custom { width: 100%; }
+  .range-custom label, .range-custom input { flex: 1; min-width: 0; }
   #trends { grid-template-columns: minmax(0, 1fr); }
   #history .request-head { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 8px; }
   #history .request-head::before { grid-row: 1 / span 2; }

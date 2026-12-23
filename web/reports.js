@@ -22,6 +22,10 @@ function percent(count, total) {
   return total ? `${(count * 100 / total).toFixed(1)}%` : '—'
 }
 
+function dateInputValue(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
 function metrics(id, values) {
   byId(id).replaceChildren(...values.map(([label, value, color = '']) => {
     const metric = element('div', 'metric')
@@ -191,7 +195,8 @@ async function loadReport() {
   if (!statusData) return
   const view = page
   if (view === 'overview') byId('get-started').hidden = config.providers.length > 0
-  const query = view === 'overview' ? { range: byId('range').value } : { page: historyPage, filter: byId('history-filter').value }
+  const query = view === 'overview' ? overviewQuery() : { page: historyPage, filter: byId('history-filter').value }
+  if (!query) return
   const key = `${view}:${statusData.records.revision}:${JSON.stringify(query)}`
   if (reportKey === key) return
   reportKey = key
@@ -213,6 +218,22 @@ async function loadReport() {
     reportKey = ''
     message('report-error', error.message)
   }
+}
+
+function overviewQuery() {
+  const range = byId('range').value
+  if (range !== 'custom') return { range }
+  const from = byId('range-from').value
+  const to = byId('range-to').value
+  if (!from || !to) {
+    message('report-error', '请选择自定义统计的开始和结束日期。')
+    return
+  }
+  if (from > to) {
+    message('report-error', '自定义统计的结束日期不能早于开始日期。')
+    return
+  }
+  return { range, from, to }
 }
 
 function renderRetention() {
@@ -248,7 +269,25 @@ async function saveRecords(route, data) {
 
 function setupReports() {
   byId('setup').onclick = () => showPage('providers')
-  byId('range').onchange = loadReport
+  const range = byId('range')
+  const customRange = byId('custom-range')
+  const rangeFrom = byId('range-from')
+  const rangeTo = byId('range-to')
+  function updateRange() {
+    const custom = range.value === 'custom'
+    customRange.hidden = !custom
+    if (!custom) return loadReport()
+    const now = new Date()
+    if (!rangeFrom.value) {
+      const start = new Date(now)
+      start.setDate(start.getDate() - 6)
+      rangeFrom.value = dateInputValue(start)
+    }
+    if (!rangeTo.value) rangeTo.value = dateInputValue(now)
+    loadReport()
+  }
+  range.onchange = updateRange
+  rangeFrom.onchange = rangeTo.onchange = loadReport
   byId('dimension').onchange = renderQuality
   byId('history-filter').onchange = () => {
     historyPage = 1

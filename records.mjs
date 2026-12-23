@@ -13,6 +13,88 @@ function hour(time) {
   return `${day(date)} ${String(date.getHours()).padStart(2, "0")}`
 }
 
+function addDays(date, count) {
+  const result = new Date(date)
+  result.setDate(result.getDate() + count)
+  return result
+}
+
+function addHours(date, count) {
+  const result = new Date(date)
+  result.setHours(result.getHours() + count)
+  return result
+}
+
+function dateDistance(from, to) {
+  return (Date.UTC(to.getFullYear(), to.getMonth(), to.getDate())
+    - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000
+}
+
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("自定义日期格式无效。")
+  const date = new Date(`${value}T00:00:00`)
+  if (Number.isNaN(date.getTime()) || day(date) !== value) throw new Error("自定义日期格式无效。")
+  return date
+}
+
+function resolveRange(query, now) {
+  const options = typeof query === "string" ? { range: query } : query
+  if (!options || typeof options.range !== "string") throw new Error("请选择统计时间范围。")
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  let from
+  let to
+  let hourly = false
+  switch (options.range) {
+    case "today":
+      from = today
+      to = addDays(today, 1)
+      hourly = true
+      break
+    case "yesterday":
+      from = addDays(today, -1)
+      to = today
+      hourly = true
+      break
+    case "24h": {
+      const currentHour = new Date(today)
+      currentHour.setHours(now.getHours())
+      from = addHours(currentHour, -23)
+      to = addHours(currentHour, 1)
+      hourly = true
+      break
+    }
+    case "week":
+      from = addDays(today, -6)
+      to = addDays(today, 1)
+      break
+    case "month":
+      from = addDays(today, -29)
+      to = addDays(today, 1)
+      break
+    case "last-month":
+      from = new Date(today.getFullYear(), today.getMonth() - 1, 1)
+      to = new Date(today.getFullYear(), today.getMonth(), 1)
+      break
+    case "year":
+      from = new Date(today.getFullYear(), 0, 1)
+      to = addDays(today, 1)
+      break
+    case "custom":
+      from = validDate(options.from)
+      to = addDays(validDate(options.to), 1)
+      if (to <= from) throw new Error("自定义日期的结束日期不能早于开始日期。")
+      break
+    default:
+      throw new Error("请选择统计时间范围。")
+  }
+  const buckets = hourly ? 24 : dateDistance(from, to)
+  if (!Number.isSafeInteger(buckets) || buckets < 1 || buckets > 3650) throw new Error("统计时间范围不能超过 3650 天。")
+  return {
+    from: hourly ? hour(from) : day(from), to: hourly ? hour(to) : day(to),
+    start: from, buckets, hourly, length: hourly ? 13 : 10,
+  }
+}
+
 function csvRow(values) {
   return values.map(value => {
     const text = String(value).replaceAll('"', '""')
@@ -104,16 +186,12 @@ function openRecords(db, directory, active, storageError = "") {
     }
   }
 
-  function overview(range) {
+  function overview(query) {
     const now = Date.now()
     purge(now)
-    const days = { today: 1, yesterday: 1, week: 7, month: 30 }[range]
-    if (!Number.isInteger(days)) throw new Error("请选择统计时间范围。")
-    const start = range === "yesterday" ? -1 : 1 - days
-    const from = day(now, start)
-    const to = day(now, start + days)
-    const trend = Array.from({ length: days === 1 ? 24 : days }, (_, index) => ({
-      bucket: days === 1 ? `${from} ${String(index).padStart(2, "0")}` : day(now, start + index),
+    const period = resolveRange(query, new Date(now))
+    const trend = Array.from({ length: period.buckets }, (_, index) => ({
+      bucket: period.hourly ? hour(addHours(period.start, index)) : day(addDays(period.start, index)),
       success: 0, failed: 0, cancelled: 0, rescued: 0, calls: 0, retries: 0, limited: 0,
     }))
     const buckets = new Map(trend.map(point => [point.bucket, point]))
@@ -122,7 +200,7 @@ function openRecords(db, directory, active, storageError = "") {
       "sum(calls) calls, sum(retries) retries, sum(limited) limited FROM targets",
     ]) {
       const rows = db.prepare(`SELECT substr(hour,1,?) bucket, ${query} WHERE hour>=? AND hour<? GROUP BY bucket`)
-      for (const row of rows.iterate(trend[0].bucket.length, from, to)) Object.assign(buckets.get(row.bucket), row)
+      for (const row of rows.iterate(period.length, period.from, period.to)) Object.assign(buckets.get(row.bucket), row)
     }
     const totals = {}
     for (const point of trend) {
@@ -131,10 +209,10 @@ function openRecords(db, directory, active, storageError = "") {
     }
     const targets = db.prepare(`SELECT providerId, provider, keyId, label, model, alias,
       sum(calls) calls, sum(success) success, sum(limited) limited, sum(cancelled) cancelled, sum(elapsed) elapsed
-      FROM targets WHERE hour>=? AND hour<? GROUP BY providerId,provider,keyId,label,model,alias`).all(from, to)
+      FROM targets WHERE hour>=? AND hour<? GROUP BY providerId,provider,keyId,label,model,alias`).all(period.from, period.to)
     const usage = db.prepare(`SELECT coalesce(sum(calls),0) calls, coalesce(sum(reported),0) reported,
       sum(total) total, sum(input) input, sum(output) output, sum(cached) cached
-      FROM token_usage WHERE hour>=? AND hour<?`).get(from, to)
+      FROM token_usage WHERE hour>=? AND hour<?`).get(period.from, period.to)
     return { totals, trend, targets, usage }
   }
 
