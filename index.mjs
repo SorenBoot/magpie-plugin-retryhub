@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createPool } from "./pool.mjs"
 import { defaultInterval, defaultRules, upgradeRules } from "./retry.mjs"
-import { modelMappings, serve } from "./server.mjs"
+import { modelMappings, reportedThinking, serve } from "./server.mjs"
 
 const baseURL = "https://retryhub.invalid/v1"
 const protocols = {
@@ -35,7 +35,7 @@ async function catalog() {
     provider: account.provider, pin: account.pin,
     label: `${account.providerName || account.provider} · ${account.label}`,
     models: account.models.filter(model => model.id.startsWith(`${account.provider}/`)).map(model => ({
-      id: model.id, reasoning: model.reasoning, efforts: model.reasoning_levels ?? [],
+      id: model.id, ...reportedThinking(model),
       image: model.modalities?.input?.includes("image") ?? false,
       context: model.context_window, output: model.max_output_tokens,
     })),
@@ -49,6 +49,38 @@ async function availableTargets(provider, signal) {
     const account = byPin.get(key.pin)
     return account?.models.some(model => `${account.provider}/${model}` === key.model)
   }).map(key => key.id))
+}
+
+function knownEfforts(id) {
+  const model = id.split("/").at(-1).toLowerCase()
+  if (/^deepseek-(?:v4(?:\.\d+)?-(?:flash|pro)|flash)(?:-|$)/.test(model)) return ["low", "high", "max"]
+  if (/^glm-5[.-][34](?:-|$)/.test(model)) return ["low", "high", "max"]
+  if (/^glm-5[.-]2(?:-|$)/.test(model)) return ["high", "max"]
+  if (/^gpt-6\b/.test(model)) return ["low", "medium", "high", "xhigh", "max"]
+  if (/^gpt-5\b/.test(model)) return ["low", "medium", "high", "xhigh"]
+  if (/^(?:o[134]|claude-opus-4[.-]5)(?:-|$)/.test(model)) return ["low", "medium", "high"]
+  if (/^claude-(?:opus|sonnet)-4[.-]6\b/.test(model)) return ["low", "medium", "high", "max"]
+  if (/^claude-(?:opus-4[.-][78]|(?:opus|sonnet|haiku|fable)-5)\b/.test(model)) return ["low", "medium", "high", "xhigh", "max"]
+  if (/^gemini-3(?:\.[156])?-flash\b/.test(model)) return ["minimal", "low", "medium", "high"]
+  if (/^gemini-3(?:\.\d+)?-(?:pro|flash)\b/.test(model)) return ["low", "medium", "high"]
+  if (/^(?:deepseek-reasoner|glm-5(?:\.1)?|gemini-2\.5|claude-(?:sonnet|opus|haiku)-4)\b/.test(model)) return []
+}
+
+function routeThinking(route) {
+  const targets = route.providers.flatMap(provider => {
+    if (provider.source === "magpie") return provider.keys.filter(key => key.enabled).map(key => key.info)
+    return provider.modelMap[route.model].map(model => {
+      const override = provider.effortOverrides?.[`${route.model}/${model}`]
+      if (override) return { reasoning: override.length > 0, efforts: override }
+      const info = provider.modelInfo?.[model]
+      if (info?.reasoning === false || info?.efforts.length) return info
+      const efforts = knownEfforts(model)
+      return { reasoning: info?.reasoning === true || efforts !== undefined, efforts: efforts ?? [] }
+    })
+  })
+  if (!targets.every(info => info.reasoning)) return { reasoning: false, efforts: [] }
+  const efforts = targets[0].efforts.filter(level => targets.every(info => info.efforts.includes(level)))
+  return { reasoning: targets.length === 1 || efforts.length > 0, efforts }
 }
 
 function routesFor(config) {
@@ -84,6 +116,7 @@ function routesFor(config) {
     }
     route.protocols = [...supported]
     route.protocol = route.protocols[0]
+    route.thinking = routeThinking(route)
   }
   return routes
 }
@@ -91,9 +124,7 @@ function routesFor(config) {
 function modelEntry(route) {
   const provider = route.providers[0]
   const targets = provider.source === "magpie" ? provider.keys.filter(key => key.enabled).map(key => key.info) : []
-  const reasoning = targets.length ? targets.every(info => info.reasoning) : provider.modelMap[route.model].every(model => /^(?:gpt-5|o[134](?:-|$)|claude-(?:sonnet|opus|haiku)-4|deepseek-reasoner)/i.test(model))
-  const manualEfforts = reasoning && route.protocol !== "messages" ? ["low", "medium", "high", "xhigh"] : []
-  const efforts = targets.length ? targets[0].efforts.filter(level => targets.every(info => info.efforts.includes(level))) : manualEfforts
+  const { reasoning, efforts } = route.thinking
   return {
     id: route.alias, name: `${route.alias} · ${route.name}`,
     api: { id: route.alias, url: baseURL, npm: protocols[route.protocol].npm },
@@ -157,7 +188,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
   const gatewayTests = new Map()
 
   function routeSignature() {
-    return JSON.stringify(Array.from(routes, ([alias, route]) => [alias, route.protocols]))
+    return JSON.stringify(Array.from(routes, ([alias, route]) => [alias, route.protocols, route.thinking]))
   }
 
   function routing() {
@@ -193,7 +224,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
     install(next)
   }
 
-  function send(provider, key, payload, protocol, targetModel, headers, signal) {
+  function send(provider, key, payload, protocol, targetModel, headers, signal, effort) {
     const upstream = new Headers({ "content-type": "application/json" })
     for (const field of ["accept", "user-agent", "openai-beta", "anthropic-beta", "anthropic-version", "idempotency-key"]) {
       if (headers.has(field)) upstream.set(field, headers.get(field))
@@ -208,11 +239,25 @@ export const RetryHubPlugin = async (input, options = {}) => {
     if (!managed && protocol === "gemini") upstream.set("x-goog-api-key", key.secret)
     if (!managed && !["messages", "gemini"].includes(protocol)) upstream.set("authorization", `Bearer ${key.secret}`)
     const { model: alias, stream, ...content } = payload
+    const body = protocol === "gemini" ? content : { ...payload, model: targetModel }
+    if (effort && protocol === "messages" && body.thinking?.type !== "disabled") {
+      body.output_config = { effort, ...body.output_config }
+      if (/(?:^|\/)(?:claude-(?:opus|sonnet|haiku|fable|mythos)-(?:4[.-][6-9]|[5-9])|glm-5[.-][23])\b/i.test(targetModel)) {
+        const { budget_tokens, ...thinking } = body.thinking ?? {}
+        body.thinking = { ...thinking, type: "adaptive" }
+      }
+    }
+    if (effort && protocol === "gemini") {
+      const { thinkingBudget, ...thinking } = body.generationConfig?.thinkingConfig ?? {}
+      if (thinkingBudget !== 0 && !thinking.thinkingLevel) {
+        body.generationConfig = { ...body.generationConfig, thinkingConfig: { ...thinking, thinkingLevel: effort.toUpperCase() } }
+      }
+    }
     const geminiPath = `/models/${targetModel.split("/").map(encodeURIComponent).join("/")}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`
     const url = protocol === "gemini" ? (managed ? `http://${addr}/v1beta` : provider.baseUrl) + geminiPath : (managed ? gateway : provider.baseUrl) + protocols[protocol].path
     return fetch(url, {
       method: "POST", headers: upstream, signal, redirect: "manual",
-      body: JSON.stringify(protocol === "gemini" ? content : { ...payload, model: targetModel }),
+      body: JSON.stringify(body),
     })
   }
 
@@ -284,6 +329,8 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const route = routes.get(alias)
     if (gemini) payload.stream = gemini[2] === "streamGenerateContent"
     const headers = new Headers(init.headers ?? (target instanceof Request ? target.headers : undefined))
+    const requested = headers.get("X-Magpie-Effort")
+    const effort = requested !== "none" && route?.thinking.efforts.includes(requested) ? requested : undefined
     const controller = new AbortController()
     function caller(value) {
       try {
@@ -309,7 +356,7 @@ export const RetryHubPlugin = async (input, options = {}) => {
     const mismatch = providers.length ? "" : `${route ? `收到 ${protocol ?? "未知接口"}，此模型支持 ${route.protocols.join("、")}` : "调用名称不存在或未启用"}。请在 Magpie 提供商中为无限轮询重试助手重新获取模型。`
     const compatibleRoute = { ...route, alias, providers }
     const pending = pool.run(gatewayTest ? { ...current, maxWait: 0 } : current, compatibleRoute, payload, controller,
-      (provider, key, requestSignal, targetModel) => send(provider, key, payload, protocol, targetModel, headers, requestSignal),
+      (provider, key, requestSignal, targetModel) => send(provider, key, payload, protocol, targetModel, headers, requestSignal, effort),
       { gatewayTest, mismatch, client: gatewayTest ? "管理页网关测试" : client, userAgent, callerAgent, via: headers.get("X-Magpie-Caller-Via")?.split(",").map(caller).join(" → ") ?? "", protocol, path: url.pathname })
     const response = await (payload.stream ? withHeartbeat(pending, controller, protocol) : pending)
     if (!response.ok) response.headers.set("X-Magpie-Provider", "retryhub")

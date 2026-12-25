@@ -248,6 +248,7 @@ async function showTargets(keys) {
 function editProvider(provider, managed = provider?.source === 'magpie') {
   const current = provider || { id: uid(), protocol: 'responses', models: [], concurrency: 4, priority: 1, rotation: 'round-robin', enabled: true }
   const title = managed ? '轮询组' : '提供商'
+  const reported = new Map(Object.entries(current.modelInfo ?? {}))
   edit((provider ? '编辑' : '添加') + title, 'provider-form', () => {
     const keys = managed ? Array.from(byId('target-list').children, row => ({
       id: row.dataset.id, pin: row.dataset.pin, model: row.querySelector('.model').value,
@@ -255,6 +256,8 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     })) : Array.from(byId('key-list').children, readKey)
     if (!keys.length) return message('save-error', managed ? '请从 Magpie 至少选择一个目标。' : '请添加至少一个 Key。')
     const modelMap = Object.create(null)
+    const modelInfo = Object.create(null)
+    const effortOverrides = Object.create(null)
     for (const row of byId('model-map').children) {
       const alias = row.querySelector('.mapping-alias').value.trim()
       const model = row.querySelector('.mapping-model').value.trim()
@@ -262,6 +265,16 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       modelMap[alias] ??= []
       if (modelMap[alias].includes(model)) return message('save-error', `重复映射：${alias} → ${model}。请移除重复行。`)
       modelMap[alias].push(model)
+      if (reported.has(model)) modelInfo[model] = reported.get(model)
+      const mode = row.querySelector('.thinking-mode').value
+      if (mode === 'auto') continue
+      const levels = mode === 'off' ? [] : Array.from(row.querySelectorAll('.efforts input:checked'), input => input.value)
+      if (mode === 'manual' && !levels.length) {
+        row.querySelector('.efforts input').focus()
+        row.oninput = () => message('save-error', '')
+        return message('save-error', `请为 ${alias} → ${model} 至少选择一个思考档位。`)
+      }
+      effortOverrides[`${alias}/${model}`] = levels
     }
     if (!managed && !Object.keys(modelMap).length) return message('save-error', '请添加至少一条模型映射。')
     const updated = {
@@ -274,7 +287,7 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       enabled: byId('enabled').checked,
       ...(managed ? { source: 'magpie', models: [byId('alias').value.trim()], pool: byId('name').value.trim() } : {
         baseUrl: byId('base-url').value.trim(),
-        modelMap, models: Object.keys(modelMap),
+        modelMap, models: Object.keys(modelMap), modelInfo, effortOverrides,
         pool: byId('pool').value.trim(), priority: byId('priority').valueAsNumber,
       }),
     }
@@ -303,9 +316,20 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     return showTargets(current.keys ?? [])
   }
   for (const alias of current.models) {
-    for (const model of current.modelMap[alias]) mappingRow(alias, model)
+    for (const model of current.modelMap[alias]) mappingRow(alias, model, reported, current.effortOverrides?.[`${alias}/${model}`])
   }
   byId('discovery').hidden = false
+  const address = byId('base-url')
+  const refreshThinking = () => {
+    for (const model of byId('model-map').querySelectorAll('.mapping-model')) model.oninput()
+  }
+  address.addEventListener('input', () => {
+    reported.clear()
+    refreshThinking()
+    byId('model-picker-label').hidden = true
+    byId('add-model').hidden = true
+    message('discover-result', '')
+  })
   if (provider) {
     const existing = provider.keys.map(addKey)
     byId('url-note').hidden = false
@@ -324,7 +348,7 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
   byId('add-key').onclick = () => addKey().focus()
   byId('add-mapping').onclick = event => {
     event.preventDefault()
-    mappingRow('', '').querySelector('.mapping-alias').focus()
+    mappingRow('', '', reported).querySelector('.mapping-alias').focus()
   }
   byId('batch').onclick = () => {
     byId('batch-area').hidden = !byId('batch-area').hidden
@@ -332,17 +356,24 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
     if (!byId('batch-area').hidden) byId('batch-input').focus()
   }
   byId('batch-apply').onclick = importKeys
-  byId('discover').onclick = async () => {
+  const discover = byId('discover')
+  discover.onclick = async () => {
     const result = byId('discover-result')
     message('discover-result', '')
-    const secret = byId('key-list').querySelector('.secret')?.value.trim()
-    if (!byId('base-url').value.trim() || !secret) return message('discover-result', '请先填写接口地址和一个 API Key。')
-    byId('discover').disabled = true
+    const key = byId('key-list').firstElementChild
+    const baseUrl = address.value.trim()
+    if (!baseUrl || !key || !key.querySelector('.secret').validity.valid) return message('discover-result', '请先填写接口地址和一个 API Key。')
+    const secret = key.querySelector('.secret').value.trim()
+    discover.disabled = true
     result.textContent = '正在读取模型列表…'
     result.hidden = false
     try {
-      const found = await request('discover', 'POST', { baseUrl: byId('base-url').value.trim(), secret, protocol: byId('protocol').value })
+      const found = await request('discover', 'POST', { baseUrl, secret, providerId: current.id, keyId: key.dataset.id, protocol: byId('protocol').value })
+      if (!result.isConnected || address.value.trim() !== baseUrl) return
       if (!found.ok) return message('discover-result', found.error)
+      reported.clear()
+      for (const [model, info] of Object.entries(found.modelInfo)) reported.set(model, info)
+      refreshThinking()
       const choices = byId('model-picker')
       choices.replaceChildren(...found.models.map(model => new Option(model, model)))
       byId('model-picker-label').hidden = !found.models.length
@@ -351,36 +382,49 @@ function editProvider(provider, managed = provider?.source === 'magpie') {
       const format = { gemini: 'Gemini', messages: 'Messages', 'openai-compatible': 'OpenAI 兼容' }[found.protocol]
       result.textContent = `已读取 ${found.models.length} 个模型（${format}列表）。保存后点「测试」验证推理协议。`
     } catch (error) {
-      message('discover-result', error.message)
+      if (result.isConnected && address.value.trim() === baseUrl) message('discover-result', error.message)
     } finally {
-      byId('discover').disabled = false
+      discover.disabled = false
     }
   }
   byId('add-model').onclick = () => {
     const model = byId('model-picker').value
-    if (!Array.from(byId('model-map').children).some(row => row.querySelector('.mapping-model').value.trim() === model)) mappingRow(model, model)
+    if (!Array.from(byId('model-map').children).some(row => row.querySelector('.mapping-model').value.trim() === model)) mappingRow(model, model, reported)
   }
 }
 
-function mappingRow(alias, model) {
-  const row = element('div', 'mapping-row')
-  const aliasInput = document.createElement('input')
-  aliasInput.className = 'mapping-alias'
-  aliasInput.setAttribute('aria-label', '调用名称')
-  aliasInput.placeholder = '调用名称，例如 d1'
-  aliasInput.value = alias
-  aliasInput.required = true
-  const modelInput = document.createElement('input')
-  modelInput.className = 'mapping-model'
-  modelInput.setAttribute('aria-label', '上游模型 ID')
-  modelInput.placeholder = '上游模型 ID，例如 deepseek-flash'
+function mappingRow(alias, model, reported, override) {
+  const row = byId('mapping-row').content.firstElementChild.cloneNode(true)
+  row.querySelector('.mapping-alias').value = alias
+  const modelInput = row.querySelector('.mapping-model')
   modelInput.value = model
-  modelInput.required = true
-  const remove = button('移除', event => {
-    event.preventDefault()
-    row.remove()
-  })
-  row.append(aliasInput, modelInput, remove)
+  row.querySelector('button').onclick = () => row.remove()
+  const mode = row.querySelector('.thinking-mode')
+  const choices = row.querySelector('.efforts')
+  const note = row.querySelector('.thinking-note')
+  if (override) mode.value = override.length ? 'manual' : 'off'
+  mode.onchange = () => {
+    choices.hidden = mode.value !== 'manual'
+    note.hidden = mode.value !== 'auto'
+  }
+  modelInput.oninput = () => {
+    const info = reported.get(modelInput.value.trim())
+    note.textContent = info?.efforts.length ? `上游档位：${info.efforts.join('、')}` : '未上报档位，按模型 ID 识别'
+    if (info?.reasoning === false) note.textContent = '上游标记为不支持思考'
+    const selected = choices.childElementCount ? Array.from(choices.querySelectorAll(':checked'), input => input.value) : override ?? []
+    const levels = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent', ...info?.efforts ?? [], ...selected])
+    choices.replaceChildren(...Array.from(levels, level => {
+      const label = element('label', 'check')
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.value = level
+      input.checked = selected.includes(level)
+      label.append(input, level)
+      return label
+    }))
+  }
+  modelInput.oninput()
+  mode.onchange()
   byId('model-map').append(row)
   return row
 }

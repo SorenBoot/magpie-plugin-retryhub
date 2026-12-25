@@ -80,7 +80,7 @@
           <button class="primary" id="add-group">新建轮询组</button>
         </div>
       </header>
-      <p id="refresh-note" class="note waiting" role="status" hidden>模型或协议已变更。请在 Magpie 的「提供商 → 无限轮询重试助手」中重新获取模型，并确认已开放所需模型。</p>
+      <p id="refresh-note" class="note waiting" role="status" hidden>模型、协议或思考档位已变更。请在 Magpie 的「提供商 → 无限轮询重试助手」中重新获取模型，并确认已开放所需模型。</p>
       <div id="gateway" hidden>
         <div class="actions">
           <select id="gateway-alias" aria-label="网关调用名称"></select>
@@ -172,7 +172,7 @@
       </select></label>
       <p id="protocol-note" class="note wide" hidden>协议由 Magpie 自动处理，无需选择。</p>
       <label class="wide">接口地址<input type="url" id="base-url" required spellcheck="false" placeholder="https://api.example.com/v1"><span id="url-note" class="muted" hidden>修改接口地址后，需要重新填写全部 Key。</span></label>
-      <div class="wide" id="models-label"><span>模型映射</span><div id="model-map" class="mapping-list"></div><button type="button" id="add-mapping">添加映射</button><span class="muted"> 同一调用名称可对应多个上游模型，每行填一个。</span></div>
+      <div class="wide" id="models-label"><span>模型映射</span><div id="model-map" class="mapping-list"></div><button type="button" id="add-mapping">添加映射</button><span class="muted"> 同一调用名称可映射多行，轮询时只提供共同支持的思考档位。</span></div>
       <div id="discovery" class="wide">
         <div class="actions"><button type="button" id="discover">获取模型</button><label id="model-picker-label" hidden>选择模型<select id="model-picker"></select></label><button type="button" id="add-model" hidden>加入模型</button></div>
         <p id="discover-result" class="note" role="status" hidden></p>
@@ -223,6 +223,23 @@
     </div>
     <div id="key-list"></div>
     </section>
+  </template>
+
+  <template id="mapping-row">
+    <div class="mapping-row">
+      <input class="mapping-alias" required aria-label="调用名称" placeholder="调用名称，例如 d1">
+      <input class="mapping-model" required aria-label="上游模型 ID" placeholder="上游模型 ID，例如 deepseek-flash">
+      <button type="button">移除</button>
+      <div class="wide thinking">
+        <label>思考能力<select class="thinking-mode">
+          <option value="auto">自动识别</option>
+          <option value="manual">手动指定</option>
+          <option value="off">不支持</option>
+        </select></label>
+        <span class="muted thinking-note"></span>
+        <div class="efforts" role="group" aria-label="思考档位" hidden></div>
+      </div>
+    </div>
   </template>
 
   <template id="target-row">

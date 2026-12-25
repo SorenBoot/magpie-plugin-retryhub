@@ -70,6 +70,10 @@ input:not([type="checkbox"]), select, textarea {
 textarea { resize: vertical; }
 .mapping-list { display: grid; gap: 6px; margin: 6px 0; }
 .mapping-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 2fr) auto; gap: 6px; }
+.mapping-row + .mapping-row { border-top: 1px solid var(--separator); padding-top: 8px; }
+.thinking, .thinking > label, .efforts { display: flex; align-items: center; gap: 6px var(--gap); flex-wrap: wrap; }
+.thinking > label:not(.check) { display: flex; }
+.efforts { flex-basis: 100%; }
 #gateway { margin-bottom: var(--gap); }
 #discovery .actions, #gateway .actions { flex-wrap: wrap; }
 #model-picker-label, #gateway-alias { flex: 1 1 170px; max-width: 100%; }

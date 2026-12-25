@@ -21,6 +21,24 @@ export function modelMappings(provider) {
   }))
 }
 
+const effortName = /^[a-z][a-z0-9_-]{0,31}$/
+
+export function reportedThinking(model) {
+  const flag = model.reasoning ?? model.capabilities?.reasoning ?? model.thinking
+  if (flag === false) return { reasoning: false, efforts: [] }
+  const options = Array.isArray(model.reasoning_options) ? model.reasoning_options : []
+  const sources = [model.reasoning_levels, model.supported_reasoning_levels, options.find(option => option.type === "effort")?.values]
+  for (const levels of sources) {
+    if (!Array.isArray(levels)) continue
+    const names = levels.map(level => typeof level === "string" ? level : level?.effort)
+    const efforts = names.filter(name => typeof name === "string").map(name => name.trim().toLowerCase()).filter(name => effortName.test(name))
+    if (efforts.length) return { reasoning: true, efforts: [...new Set(efforts)] }
+  }
+  if (flag === true || options.some(option => option.type === "toggle") || model.supported_parameters?.includes("reasoning")) {
+    return { reasoning: true, efforts: [] }
+  }
+}
+
 async function configure(data, current, catalog) {
   const enabled = data.enabled ?? current.enabled
   if (typeof enabled !== "boolean") throw new Error("请选择助手启用状态。")
@@ -82,11 +100,25 @@ async function configure(data, current, catalog) {
     const models = provider.models.map(alias => alias.trim())
     if (!models.length || new Set(models).size !== models.length || models.some(alias => !/^[\w.-]+$/.test(alias))) throw new Error("请添加模型映射，调用名称只能使用字母、数字、点、横线或下划线。")
     const modelMap = modelMappings({ models, modelMap: provider.modelMap })
+    const modelInfo = Object.create(null)
+    const effortOverrides = Object.create(null)
     for (const alias of models) {
       const targets = modelMap[alias].map(model => typeof model === "string" ? model.trim() : "")
       if (!targets.length || targets.some(model => !model || /\s/.test(model))) throw new Error(`请为 ${alias} 填写不含空格的上游模型 ID。`)
       if (new Set(targets).size !== targets.length) throw new Error(`${alias} 下有重复的上游模型，请移除重复行。`)
       modelMap[alias] = targets
+      for (const model of targets) {
+        const mapping = `${alias}/${model}`
+        const info = provider.modelInfo?.[model]
+        const override = provider.effortOverrides?.[mapping]
+        if (info && typeof info.reasoning !== "boolean") throw new Error(`${model} 的思考能力无效。`)
+        for (const levels of [info?.efforts, override]) {
+          if (levels === undefined) continue
+          if (!Array.isArray(levels) || levels.some(level => typeof level !== "string" || !effortName.test(level))) throw new Error(`${model} 的思考档位无效。`)
+        }
+        if (info) modelInfo[model] = { reasoning: info.reasoning, efforts: [...new Set(info.efforts)] }
+        if (override) effortOverrides[mapping] = [...new Set(override)]
+      }
     }
     const saved = current.providers.find(item => item.id === id)
     if (!provider.keys.length) throw new Error("每个提供商至少需要一个 Key。")
@@ -102,7 +134,8 @@ async function configure(data, current, catalog) {
       if (!key.label.trim() || typeof key.enabled !== "boolean") throw new Error("请填写 Key 名称和启用状态。")
       return { id: keyId, label: key.label.trim(), enabled: key.enabled, group: key.group.trim(), secret }
     })
-    return { ...common, baseUrl, models, modelMap, pool: provider.pool.trim(), keys }
+    return { ...common, baseUrl, models, modelMap, pool: provider.pool.trim(), keys,
+      ...(Object.keys(modelInfo).length && { modelInfo }), ...(Object.keys(effortOverrides).length && { effortOverrides }) }
   })
   return { revision: randomUUID(), enabled, providers, rules: validateRules(data.rules), retryInterval: data.retryInterval, maxWait: nonnegative(data.maxWait), maxRetries: nonnegative(data.maxRetries) }
 }
@@ -187,9 +220,12 @@ export function serve(port, read, save, pool, catalog, probe, routing) {
         const gemini = /\/v1beta$/.test(baseUrl) || data.protocol === "gemini"
         const messages = !gemini && data.protocol === "messages"
         const headers = {}
-        if (!gemini && !messages) headers.authorization = `Bearer ${data.secret}`
-        if (gemini) headers["x-goog-api-key"] = data.secret
-        if (messages) Object.assign(headers, { "x-api-key": data.secret, "anthropic-version": "2023-06-01" })
+        const saved = config.providers.find(item => item.id === data.providerId && item.baseUrl === baseUrl)
+        const secret = data.secret || saved?.keys.find(key => key.id === data.keyId)?.secret
+        if (!secret) return json(400, { error: "请填写当前接口地址的 API Key。" })
+        if (!gemini && !messages) headers.authorization = `Bearer ${secret}`
+        if (gemini) headers["x-goog-api-key"] = secret
+        if (messages) Object.assign(headers, { "x-api-key": secret, "anthropic-version": "2023-06-01" })
         const endpoint = `${baseUrl}/models`
         const response = await fetch(endpoint, {
           headers,
@@ -197,11 +233,17 @@ export function serve(port, read, save, pool, catalog, probe, routing) {
         })
         if (!response.ok) return json(200, { ok: false, error: `获取模型失败（HTTP ${response.status}）。请核对地址、Key 和服务商模型列表接口。` })
         const body = await response.json()
-        const models = gemini
-          ? (body.models ?? []).map(model => model.name?.replace(/^models\//, "")).filter(Boolean)
-          : (body.data ?? body.models ?? []).map(model => model.id ?? model.name).filter(Boolean)
-        if (!models.length) return json(200, { ok: false, error: "接口可访问，但没有返回可选模型。" })
-        return json(200, { ok: true, protocol: gemini ? "gemini" : messages ? "messages" : "openai-compatible", models: [...new Set(models)] })
+        const models = new Set()
+        const modelInfo = Object.create(null)
+        for (const model of body.data ?? body.models ?? []) {
+          const id = gemini ? model.name?.replace(/^models\//, "") : model.id ?? model.name
+          if (!id) continue
+          models.add(id)
+          const info = reportedThinking(model)
+          if (info) modelInfo[id] = info
+        }
+        if (!models.size) return json(200, { ok: false, error: "接口可访问，但没有返回可选模型。" })
+        return json(200, { ok: true, protocol: gemini ? "gemini" : messages ? "messages" : "openai-compatible", models: [...models], modelInfo })
       }
       if (request.method === "POST" && path === "/api/enabled") {
         if (saving) return json(409, { error: "正在保存配置，请稍后重试。" })
